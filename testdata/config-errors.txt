@@ -1,0 +1,62 @@
+# Verbatim config error literals from ../KamaClaude/src/kama_claude/core/config.py
+# Go config code must reference these, never paraphrase. {i}/{key}/{e}/{config_path}/{!r}
+# placeholders are filled at runtime exactly as in the Python f-strings.
+# Captured 2026-12-11.
+
+# --- _apply_toml (config.py:118-291) ---
+Unknown top-level config keys: {', '.join(sorted(unknown))}
+Config parse error ({config_path}): {e}
+Config error: [core] must be a table
+Unknown [core] keys: {', '.join(sorted(unknown_core))}
+Config error: core.host must be a string
+Config error: core.port must be an integer
+Config error: [logging] must be a table
+Unknown [logging] keys: {', '.join(sorted(unknown_log))}
+Config error: logging.{key} must be a string
+Config error: [agent] must be a table
+Unknown [agent] keys: {', '.join(sorted(unknown_agent))}
+Config error: agent.max_steps must be a positive integer
+Config error: [llm] must be a table
+Unknown [llm] keys: {', '.join(sorted(unknown_llm))}
+Config error: llm.default_model must be a string
+Config error: llm.router must be a string
+Config error: [trace] must be a table
+Unknown [trace] keys: {', '.join(sorted(unknown_trace))}
+Config error: trace.enabled must be a boolean
+Config error: trace.file must be a string
+Config error: trace.include_llm_payload must be a boolean
+Config error: [permission] must be a table
+Unknown [permission] keys: {', '.join(sorted(unknown_perm))}
+Config error: permission.timeout_s must be a non-negative number
+Config error: [compaction] must be a table
+Unknown [compaction] keys: {', '.join(sorted(unknown_comp))}
+Config error: compaction.auto_threshold must be between 0 and 1
+Config error: compaction.tool_result_limit must be a positive integer
+Config error: compaction.tool_result_keep must be a positive integer
+Config error: [mcp] must be a table
+Unknown [mcp] keys: {', '.join(sorted(unknown_mcp))}
+Config error: mcp.servers must be an array of tables
+Config error: mcp.servers[{i}] must be a table
+Config error: mcp.servers[{i}].name must be a non-empty string
+Config error: mcp.servers[{i}].transport must be 'stdio' or 'tcp'
+Config error: mcp.servers[{i}].command must be a string
+Config error: mcp.servers[{i}].args must be an array
+Config error: mcp.servers[{i}].env must be a table
+Config error: mcp.servers[{i}].host must be a string
+Config error: mcp.servers[{i}].port must be an integer
+
+# --- _apply_env (config.py:295-404) ---
+Config error: KAMA_PORT must be an integer, got: {port_str!r}
+Config error: KAMA_MAX_STEPS must be a positive integer, got: {max_steps_str!r}
+Config error: KAMA_MAX_STEPS must be an integer, got: {max_steps_str!r}
+Config error: KAMA_PERMISSION_TIMEOUT_S must be >= 0, got: {perm_timeout!r}
+Config error: KAMA_PERMISSION_TIMEOUT_S must be a number, got: {perm_timeout!r}
+Config error: KAMA_COMPACT_THRESHOLD must be between 0 and 1, got: {compact_threshold!r}
+Config error: KAMA_COMPACT_THRESHOLD must be a number, got: {compact_threshold!r}
+Config error: KAMA_COMPACT_TOOL_LIMIT must be a positive integer, got: {compact_tool_limit!r}
+Config error: KAMA_COMPACT_TOOL_LIMIT must be an integer, got: {compact_tool_limit!r}
+Config error: KAMA_COMPACT_TOOL_KEEP must be a positive integer, got: {compact_tool_keep!r}
+Config error: KAMA_COMPACT_TOOL_KEEP must be an integer, got: {compact_tool_keep!r}
+
+# Note: TOML booleans use strict isinstance(val, bool); env booleans use the
+# denylist lower() not in ("0","false","no") with no error path (config.py:338-348).

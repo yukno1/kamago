@@ -1,0 +1,5 @@
+{"jsonrpc":"2.0","id":"cli-1","method":"core.ping","params":{"client":"cli/0.0.1"}}
+{"jsonrpc":"2.0","id":"cli-1","result":{"pong":true}}
+{"jsonrpc":"2.0","id":"cli-1","error":{"code":-32700,"message":"Parse error","data":null}}
+{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Invalid Request","data":"detail"}}
+{"kind":"event","event":{"type":"core.started","listen_addr":"127.0.0.1:7437","version":"0.0.1"}}

@@ -1,0 +1,15 @@
+{
+  "captured_on": "2026-12-11",
+  "pydantic_version": "2.14.4",
+  "source": "../KamaClaude/src/kama_claude/core/bus",
+  "counts": {
+    "commands": 18,
+    "events": 24,
+    "envelopes": 5
+  },
+  "source_baseline": {
+    "py_files": 85,
+    "py_lines": 7228,
+    "test_functions": 268
+  }
+}

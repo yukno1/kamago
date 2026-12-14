@@ -1,0 +1,172 @@
+// Package app assembles the P1 daemon: config+logging → trace → Bus →
+// broadcaster → server with core.ping and event.subscribe → signal wait →
+// shutdown. Assembly order mirrors core/app.py:209-292.
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"kama/internal/config"
+	"kama/internal/eventbus"
+	"kama/internal/protocol"
+	"kama/internal/trace"
+	"kama/internal/transport"
+)
+
+type App struct {
+	cfg     *config.Config
+	log     *slog.Logger
+	bus     *eventbus.Bus
+	trace   *trace.Writer
+	bcast   *transport.Broadcaster
+	server  *transport.SocketServer
+	started time.Time
+	version string
+}
+
+// New builds the daemon graph without starting the listener.
+func New(cfg *config.Config, version string) (*App, error) {
+	log, logCloser, err := config.NewLogger(cfg)
+	if err != nil {
+		return nil, err
+	}
+	_ = logCloser // owned for process lifetime
+
+	a := &App{cfg: cfg, log: log, started: time.Now(), version: version}
+
+	// Trace writer, then trace event subscriber (source app.py:218 before :232).
+	tracePath := expandHome(cfg.Trace.File)
+	if !cfg.Trace.Enabled {
+		tracePath = os.DevNull
+	}
+	a.trace = trace.NewWriter(tracePath)
+	if err := a.trace.Start(); err != nil {
+		return nil, err
+	}
+	a.bus = eventbus.New(log)
+
+	if cfg.Trace.Enabled {
+		a.bus.Subscribe(func(ev protocol.Event) {
+			data, _ := json.Marshal(ev.AsMap())
+			runID := ev.RunID()
+			a.trace.Emit(trace.Record{
+				Ts:        protocol.NowISO(),
+				Direction: trace.Core,
+				Layer:     trace.LayerEvent,
+				Kind:      trace.KindEvent,
+				RunID:     stringPtrOrNil(runID),
+				Data:      data,
+			})
+		})
+	}
+
+	a.bcast = transport.NewBroadcaster(a.trace)
+	a.bus.Subscribe(func(ev protocol.Event) { a.bcast.Handle(ev) })
+
+	addr := fmt.Sprintf("%s:%d", cfg.Host, cfg.Port)
+	a.server = transport.NewServer(cfg.Host, cfg.Port, a.bcast, a.trace)
+	a.server.Register(protocol.MethodPing, a.pingHandler)
+	a.server.Register(protocol.MethodSubscribe, a.subscribeHandler)
+	a.log.Info("daemon assembled", slog.String("source", "kama.app"), slog.String("addr", addr))
+	return a, nil
+}
+
+// Run starts the server and blocks until a termination signal or context cancel.
+func (a *App) Run(ctx context.Context) error {
+	if err := a.server.Start(); err != nil {
+		return err
+	}
+	a.log.Info("core listening", slog.String("source", "kama.app"),
+		slog.String("addr", fmt.Sprintf("%s:%d", a.cfg.Host, a.cfg.Port)))
+
+	sigCtx, stop := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	<-sigCtx.Done()
+	return a.Stop()
+}
+
+func (a *App) Stop() error {
+	err := a.server.Stop()
+	a.trace.Stop()
+	return err
+}
+
+func (a *App) pingHandler(ctx context.Context, params json.RawMessage) (json.RawMessage, error) {
+	cmd, err := protocol.DecodeCommand(protocol.MethodPing, params)
+	if err != nil {
+		return nil, err
+	}
+	_ = cmd.(protocol.PingParams) // handler is permissive; client is unused in P1
+	result := protocol.PongResult{
+		ServerVersion: a.version,
+		UptimeMS:      time.Since(a.started).Milliseconds(),
+		ReceivedAt:    protocol.NowISO(),
+	}
+	raw, err := json.Marshal(result)
+	if err != nil {
+		return nil, err
+	}
+	return raw, nil
+}
+
+func (a *App) subscribeHandler(ctx context.Context, params json.RawMessage) (json.RawMessage, error) {
+	decoded, err := protocol.DecodeCommand(protocol.MethodSubscribe, params)
+	if err != nil {
+		return nil, err
+	}
+	cmd := decoded.(protocol.SubscribeParams)
+	conn, ok := transport.ConnectionFromContext(ctx)
+	if !ok {
+		return nil, &protocol.HandlerError{
+			Code:    protocol.InternalError,
+			Message: "no connection in context",
+		}
+	}
+	replayed := 0
+	if cmd.ReplayFromRun != nil {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			home = ""
+		}
+		work, err := os.Getwd()
+		if err != nil {
+			work = "."
+		}
+		// Replay happens BEFORE subscription registration, preserving the
+		// source's small event-loss window (app.py:158-206).
+		replayed = transport.ReplayEvents(conn, *cmd.ReplayFromRun, cmd.Topics, home, work)
+	}
+	subID := a.bcast.Subscribe(conn, cmd.Topics, cmd.Scope)
+	result := protocol.SubscribeResult{SubscriptionID: subID, ReplayedCount: replayed}
+	raw, err := json.Marshal(result)
+	if err != nil {
+		return nil, err
+	}
+	return raw, nil
+}
+
+func stringPtrOrNil(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
+}
+
+func expandHome(p string) string {
+	if p == "~" {
+		home, _ := os.UserHomeDir()
+		return home
+	}
+	if len(p) >= 2 && p[:2] == "~/" {
+		home, _ := os.UserHomeDir()
+		return home + string(os.PathSeparator) + p[2:]
+	}
+	return p
+}

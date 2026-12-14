@@ -1,0 +1,66 @@
+// Package eventbus mirrors core/events/bus.py: synchronous, ordered fan-out.
+package eventbus
+
+import (
+	"context"
+	"log/slog"
+
+	"kama/internal/protocol"
+)
+
+// Subscriber receives events in registration order.
+type Subscriber func(protocol.Event)
+
+type subscription struct {
+	id int
+	fn Subscriber
+}
+
+// Unsubscribe removes the registration it was returned from (decision D6).
+type Unsubscribe func()
+
+// Bus publishes events to all subscribers in registration order. A panic in
+// one subscriber is recovered and logged so later subscribers still run (D6).
+type Bus struct {
+	subs   []subscription
+	nextID int
+	logger *slog.Logger
+}
+
+// New returns an empty bus. A nil logger discards recovery logs.
+func New(logger *slog.Logger) *Bus {
+	return &Bus{logger: logger}
+}
+
+// Subscribe appends fn to the subscriber list and returns an unsubscribe func.
+func (b *Bus) Subscribe(fn Subscriber) Unsubscribe {
+	b.nextID++
+	id := b.nextID
+	b.subs = append(b.subs, subscription{id: id, fn: fn})
+	return func() {
+		for i, s := range b.subs {
+			if s.id == id {
+				b.subs = append(b.subs[:i], b.subs[i+1:]...)
+				return
+			}
+		}
+	}
+}
+
+// Publish delivers ev to every current subscriber in registration order.
+// ctx is carried for parity with the Go call shape; cancellation does not
+// alter delivery, matching the source's synchronous dispatch.
+func (b *Bus) Publish(_ context.Context, ev protocol.Event) {
+	for _, s := range b.subs {
+		b.deliver(s, ev)
+	}
+}
+
+func (b *Bus) deliver(s subscription, ev protocol.Event) {
+	defer func() {
+		if r := recover(); r != nil && b.logger != nil {
+			b.logger.Error("event subscriber panicked", "subscriber", s.id, "panic", r)
+		}
+	}()
+	s.fn(ev)
+}

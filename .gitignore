@@ -1,0 +1,19 @@
+# Go binaries built from cmd/
+/kama
+/kama-core
+/kama-tui
+*.exe
+*.test
+
+# Coverage / profiling
+*.out
+
+# Temporary files
+*.tmp
+.baseline.tmp
+
+# Editor / OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

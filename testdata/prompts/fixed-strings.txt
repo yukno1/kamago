@@ -1,0 +1,49 @@
+# Verbatim fixed strings from the Python source. Go code must reference these
+# literals, never paraphrase. Captured 2026-12-11. Format: source:line => text.
+
+# Default system prompt (loop.py:89-92; provider.py:33-37 uses the same wording)
+core/loop.py:89 => You are a helpful AI assistant. Use the available tools to complete the user's goal. When the goal is fully achieved, respond with a final answer and do not call any more tools.
+
+# Session notes reminder appended to system prompt (context.py:38-43)
+core/context.py:40 => \n\n## Session Notes\n{notes}\n\nRemember important durable facts by calling note_save.
+
+# Compaction continuation messages (compactor.py:85; session/manager.py:180)
+core/compact/compactor.py:85 => Understood, I'll continue from this summary.
+
+# Compaction LLM system prompt (compactor.py:134)
+core/compact/compactor.py:134 => You are a helpful assistant that summarizes conversations.
+
+# max_tokens synthetic tool error (loop.py:143-144)
+core/loop.py:143 => Error: output token limit reached before this tool call could be completed. Please break the task into smaller steps and try again.
+
+# Permission denial result (tools/invocation.py:139-140)
+core/tools/invocation.py:139 => Permission denied by user. You may not execute this command. Try an alternative approach or ask the user what to do.
+
+# Subagent nesting limit (subagent/tool.py:113)
+core/subagent/tool.py:113 => Subagent nesting limit (2) reached; cannot spawn further subagents.
+
+# Subagent foreground results (subagent/tool.py:188,193)
+core/subagent/tool.py:188 => Subagent completed with no text output.
+core/subagent/tool.py:193 => Subagent failed (status={status}, reason={reason})
+
+# Subagent background start (subagent/tool.py:168-169)
+core/subagent/tool.py:168 => Subagent started in background. run_id={run_id}. Use agent_result(run_id='{run_id}') to retrieve result.
+
+# agent_result branches (subagent/tool.py:310,316,319,324,328)
+core/subagent/tool.py:310 => Unknown run_id: {run_id}. Only background subagents can be queried.
+core/subagent/tool.py:316 => still running
+core/subagent/tool.py:319 => Subagent was cancelled.
+core/subagent/tool.py:324 => Subagent raised an exception: {exc}
+core/subagent/tool.py:328 => Subagent completed with no text result.
+
+# Builtin tool result markers (bash.py:62,72,77,81; note_save.py:43; read_file.py:48; write_file.py:63)
+core/tools/builtin/bash.py:62 => [timeout after {timeout}s]
+core/tools/builtin/bash.py:72 => \n[truncated]
+core/tools/builtin/bash.py:77 => [exit {returncode}]\n{output}
+core/tools/builtin/bash.py:81 => [no output]
+core/tools/builtin/note_save.py:43 => empty content
+core/tools/builtin/read_file.py:48 => \n[truncated]
+core/tools/builtin/write_file.py:63 => wrote {len} bytes to {path}
+
+# Tool result truncation marker (compact/budget.py)
+core/compact/budget.py => \n[... {omitted} chars omitted. Full output in run events.]

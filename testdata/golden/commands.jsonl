@@ -1,0 +1,18 @@
+{"type":"core.ping","client":"cli/0.0.1"}
+{"server_version":"0.0.1","uptime_ms":1234,"received_at":"2026-01-01T00:00:00.000000+00:00"}
+{"type":"agent.run","goal":"do the thing"}
+{"run_id":"20260101-000000-abc123"}
+{"type":"event.subscribe","topics":["step.*","tool.*"],"scope":"global","replay_from_run":null}
+{"subscription_id":"sub-deadbeef","replayed_count":0}
+{"type":"session.create","mode":"chat","title":""}
+{"session_id":"sess-000000000000","status":"active"}
+{"type":"session.send_message","session_id":"sess-000000000000","content":"hello"}
+{"run_id":"20260101-000000-abc123"}
+{"type":"session.get_history","session_id":"sess-000000000000"}
+{"messages":[{"role":"user","content":"hello"}]}
+{"type":"session.close","session_id":"sess-000000000000"}
+{"status":"closed"}
+{"type":"permission.respond","tool_use_id":"toolu_01","decision":"allow_once"}
+{"ok":true}
+{"type":"session.compact","session_id":"sess-000000000000","focus":""}
+{"summary_tokens":100,"saved_tokens":50}
