@@ -1,15 +1,16 @@
 # P1 baseline — 2026-12-11 (supersedes the P0 baseline)
-# No git repository in kamago yet; this file replaces `git diff` as the record of
-# the revised plan + frozen interfaces + P1 implementation. Regenerate from repo root with:/n#   find . -type f -not -path './.git/*' -not -name 'p0-baseline.sha256' | sort | while read -r f; do sha256sum "$f"; done
+# git is now initialized (branch main, commit bebdad9); this file is kept as an
+# audit record of the P0/P1 frozen file hashes. Regenerate from repo root with:
 fef47c05967f7ca0790435995c819f3b981c9c5706f5184b222c5a0fb3c67c77 *./.gitignore
-a3ef1f0f13bfed6cf36f55d6f7d63375f00780d546f30dc7eed6c39f1c7cd1ce *./Makefile
+436af5d45b3c604890296bc8ca2b975d7552a9db350d2f72fb1b8c4509d5eb47 *./Makefile
 265312378baf215b0cae724086b074a2ecf919ae4fcf157c0759341735be1b60 *./cmd/kama-core/main.go
 37803b61650eb09896953ba1721df770d26db5793d0f50893d6cb58935792bc6 *./cmd/kama-tui/main.go
 0dfc0a5d095e1d6d3140021cecbd4f65418857dff7cf6b48647e0f48f1084fae *./cmd/kama/main.go
-bc42924f5e7dbdda88dd0f62dcf5b41050bfa4adf5e63b3a67bc6860eec78667 *./docs/golang-migration-plan.md
+df3c4ff0d93344bcce168f866addf97f21e5ec23eaa79fa2f71a1c3e362ea0e9 *./docs/golang-migration-plan.md
 1895c71c8f23975b51892745be1855aff0ee818ca0673bf9ab20424ef9a62565 *./go.mod
 788db1f0f35d37e6456eace3d786be8c5b2011727f0807dc6362479550403eea *./go.sum
 2320cf2a321e97b7c17534f291a077f466853336cba8f6c9e7a200371276eb46 *./internal/app/app.go
+a57becde27eace4d85cabddd33dd5b412a41a605135f9ead9d48497b40e6c13e *./internal/app/app_test.go
 23db696c43423124a60e93121c9e33ccc26c25bb423e6b19af775ddc34671a6d *./internal/asyncqueue/queue.go
 0c0f34f123b2a8858f015248ebe8fee2fb057d29c1d266f7e4630993306a8e9a *./internal/config/config.go
 001c75e6e60485b75fcff49d6bd69ab5355da6ffab3728dcbceba3939300e626 *./internal/config/config_test.go

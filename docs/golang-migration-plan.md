@@ -1,6 +1,6 @@
 # KamaClaude Python → Go 迁移计划
 
-> 状态：方案（2026-12-11 对照源码修订 §4.1 等事实错误，进入 P0 冻结）· 初稿日期：2026-12-10
+> 状态：实施中（P0/P1 均已完成并提交 `bebdad9`，git 已初始化、分支 `main`；下一步 P2 LLM 层）· 初稿日期：2026-12-10 · 最近更新：2026-12-15
 > 源项目：`../KamaClaude`（Python，只读参照）· 目标项目：本仓库 `kamago`（Go，全新代码）
 > 源基线指纹：`src/` 下 85 个 `.py` 文件共 7228 行；测试函数 268 个（unit 257 + integration 11；目录内全部 `.py` 为 unit 38 + integration 6，含 `__init__.py`，真实测试模块为 37 + 5）；版本号 `0.0.1`（`../KamaClaude/src/kama_claude/__init__.py:1`）。源项目不是 git 仓库，基线以文件内容为准，已于 2026-12-11 复测一致。
 
@@ -565,7 +565,7 @@ Python 测试文件 → Go 测试文件映射（按主题，文件名以 P0 复�
 
 ## 9. 构建与发布
 
-- `Makefile` 目标对照源：`build`（三二进制到 `bin/`）、`test`（L1+L2+L3）、`integration`（L4 含子进程 e2e；网络真 API 用例改走假服务器，live smoke 单独开关）、`lint`（`gofmt -l`、`go vet`、可选 `staticcheck`）、`docs`（生成 `docs/wire-protocol.md`）、`docs-check`（生成物与提交物 diff）、`verify`（对位源 `verify-s0`：fmt 检查 + vet + 全测试 + docs-check）。
+- `Makefile` 目标对照源：`build`（三二进制到 `bin/`）、`test`（L1+L2+L3）、`integration`（L4 含子进程 e2e；网络真 API 用例改走假服务器，live smoke 单独开关）、`lint`（`gofmt -l`、`go vet`、可选 `staticcheck`）、`docs`（生成 `docs/wire-protocol.md`）、`docs-check`（生成物与提交物 diff）、`verify`（对位源 `verify-s0`：fmt 检查 + vet + 全测试 + docs-check）。当前落地状态：`build`/`test`/`lint` + `verify` 已实现；`verify` = gofmt + vet + go test + go test -race ./internal/... + go build ./cmd/... + Interop（C2 在 Windows 按源侧限制跳过）。`docs`/`docs-check` 依赖协议文档生成器（附录 A 的 `cmd/protocoldoc`/`internal/protocol/docgen.go`），尚未实现，延至 P9 收尾，避免空壳 target 造成假绿。
 - 版本注入：`go build -ldflags "-X main.Version=0.0.1"`，默认回落常量 `0.0.1`（与源 `__init__.py` 对齐发版前）；wire 上的 `server_version`、CLI `--version`、MCP `clientInfo.version="0.1"` 三处各自独立常量，勿串扰。
 - 交叉编译：`CGO_ENABLED=0 GOOS/GOARCH` 矩阵 windows/amd64、linux/amd64、linux/arm64、darwin/arm64；主开发机为 Windows，bash 工具与信号处理须以 Windows 用例为一等公民（CI 双平台：windows-latest + ubuntu-latest）。
 
@@ -589,7 +589,7 @@ Python 测试文件 → Go 测试文件映射（按主题，文件名以 P0 复�
 | 阶段 | 范围（章节） | 出口门槛 | 估时 |
 |---|---|---|---|
 | **P0 基线冻结与接口定案** | 复测基线数字；抓协议 golden（Python 侧 model_dump 全量样本 + 一段录制流量）；抄 config 错误文案常量表；冻结 3.2 接口与目录布局；Anthropic 手写 vs SDK 一天 spike（D7）；仓库脚手架（go.mod、Makefile；CI 待 git 初始化后补） | golden 入库；接口评审通过；D1–D10 中阻塞项有决议。2026-12-11 已完成：golden 47 行、接口骨架可编译、D7 定为手写 stdlib（spike 测试通过） | 3–4 |
-| **P1 协议+配置+传输（ping 竖切）** | 第 4、6 节全部；`protocol` 全类型；`transport` 服务/客户端/广播/回放；app 装配骨架只挂 ping | L1 对应测试全绿；C1/C2 ping 子集通过；`event.subscribe` 假事件广播可测。2026-12-14 已完成：golden 47 行全量往返、表驱动覆盖错误分层/回放双定位/5 类 trace/`result or {}`；客户端 parity 已补齐（EOF/ctx 清算 pending 且 watcher 释放、pre-Connect guard、IpcError 默认值与 error 键语义、RPC result 保留原始 JSON 字节；事件经 `DecodeRawEvent` 解码、number 为 float64，属 D1 语义兼容既有局限）；C1 真 Python 客户端驱动 Go core 通过；C2 在 Windows 因源 `app.py:278` 的 `asyncio.add_signal_handler` 不受支持而跳过（源码侧限制，POSIX 可跑，已接受）；gofmt/vet/test/race/build/Interop 全绿 | 6–8 |
+| **P1 协议+配置+传输（ping 竖切）** | 第 4、6 节全部；`protocol` 全类型；`transport` 服务/客户端/广播/回放；app 装配骨架只挂 ping | L1 对应测试全绿；C1/C2 ping 子集通过；`event.subscribe` 假事件广播可测。2026-12-14 已完成：golden 47 行全量往返、表驱动覆盖错误分层/回放双定位/5 类 trace/`result or {}`；客户端 parity 已补齐（EOF/ctx 清算 pending 且 watcher 释放、pre-Connect guard、IpcError 默认值与 error 键语义、RPC result 保留原始 JSON 字节；事件经 `DecodeRawEvent` 解码、number 为 float64，属 D1 语义兼容既有局限）；C1 真 Python 客户端驱动 Go core 通过；C2 在 Windows 因源 `app.py:278` 的 `asyncio.add_signal_handler` 不受支持而跳过（源码侧限制，POSIX 可跑，已接受）；gofmt/vet/test/race/build/Interop 全绿；`event.subscribe` 假事件广播已由 `internal/app/app_test.go` 端到端测试覆盖（测试经 `bus.Publish` 注入假事件，验证经 broadcaster → TCP → `SocketClient` 投递到 event handler；生产事件源仍由 P2+ 各模块接入） | 6–8 |
 | **P2 LLM 层** | 第 5.5 节：types、Anthropic 流式/缓存/重试、假 SSE 服务器、TracingProvider、trace writer | llm_provider 9 + tracing 4 + trace 5 场景移植完成；重试/不重试分类表由假服务器实测锁住 | 5–7 |
 | **P3 工具+权限+主循环** | 第 5.3、5.4、5.6、5.7 节（loop/context）：注册表、invocation 管线、9 工具、PermissionManager、Loop；fake Provider 驱动 run e2e | builtin 11 + invocation 6 + retry 7 + permission 31 + loop 11 + context 10 场景移植完成；bash 三次重试、超时不重试有用例 | 8–10 |
 | **P4 Runner+会话+压缩+追踪装配** | 第 5.7 节 Runner、第 5.8 节会话/压缩、第 5.11 节：store/manager、compactor、agent.run 与 session.* 全方法接通 | runner 11 + compact 12 + session 相关集成（s4 场景）通过；C3 通过 | 6–8 |
