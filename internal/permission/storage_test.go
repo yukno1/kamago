@@ -9,6 +9,32 @@ import (
 	"testing"
 )
 
+func TestPolicyPathExpandsTilde(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	// USERPROFILE is the source for os.UserHomeDir on Windows.
+	t.Setenv("USERPROFILE", home)
+
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"", filepath.Join(home, ".kama", "policy.toml")},
+		{"~/custom.toml", filepath.Join(home, "custom.toml")},
+		{`~\custom.toml`, filepath.Join(home, "custom.toml")},
+	}
+	for _, tc := range cases {
+		if got := policyPath(tc.in); got != tc.want {
+			t.Errorf("policyPath(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+	// An absolute path is left untouched.
+	abs := filepath.Join(t.TempDir(), "policy.toml")
+	if got := policyPath(abs); got != abs {
+		t.Errorf("policyPath(%q) = %q, want unchanged", abs, got)
+	}
+}
+
 func TestSavePolicyFileFormatAndRoundTrip(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "policy.toml")

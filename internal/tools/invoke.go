@@ -42,10 +42,22 @@ type InvokeOptions struct {
 
 // InvokeTool runs the fixed 8-step pipeline from migration plan §5.4. It never
 // returns an error: every failure becomes an error-typed Result after
-// publishing the matching tool.call_* event.
-func InvokeTool(ctx context.Context, reg *Registry, call llm.ToolCallBlock, bus *eventbus.Bus, runID string, opts InvokeOptions) Result {
+// publishing the matching tool.call_* event. A deferred recover keeps that
+// contract even if DecodeParams, CheckAndWait, or Publish panics.
+func InvokeTool(ctx context.Context, reg *Registry, call llm.ToolCallBlock, bus *eventbus.Bus, runID string, opts InvokeOptions) (result Result) {
 	t0 := time.Now()
 	elapsed := func() int { return int(time.Since(t0).Milliseconds()) }
+	defer func() {
+		if r := recover(); r != nil {
+			bus.Publish(ctx, protocol.ToolCallFailedEvent{
+				Type: "tool.call_failed", Run: runID, ToolUseID: call.ID,
+				ToolName: call.Name, ErrorClass: "runtime_error",
+				ErrorMessage: "internal error", ElapsedMS: elapsed(), Attempt: 1,
+				Ts: protocol.NowISO(),
+			})
+			result = Result{Content: "internal error", IsError: true, ErrorType: "runtime_error"}
+		}
+	}()
 
 	bus.Publish(ctx, protocol.ToolCallStartedEvent{
 		Type: "tool.call_started", Run: runID, ToolUseID: call.ID,
@@ -132,8 +144,17 @@ func InvokeTool(ctx context.Context, reg *Registry, call llm.ToolCallBlock, bus 
 		select {
 		case out = <-outCh:
 			cancel()
+			if ctx.Err() != nil {
+				// Both channels were ready; prefer cancellation so a cancelled
+				// run never reports a tool success.
+				return fail("cancelled", "tool call cancelled", attempt)
+			}
 		case <-attemptCtx.Done():
 			cancel()
+			if ctx.Err() != nil {
+				// Parent run was cancelled, not a per-attempt timeout.
+				return fail("cancelled", "tool call cancelled", attempt)
+			}
 			return fail("timeout", "tool timed out after "+formatTimeout(timeout), attempt)
 		}
 
@@ -172,6 +193,10 @@ func InvokeTool(ctx context.Context, reg *Registry, call llm.ToolCallBlock, bus 
 				select {
 				case <-ctx.Done():
 					timer.Stop()
+					// Cancellation during backoff must terminate the pipeline:
+					// a next attempt would run the (side-effecting) tool with an
+					// already-cancelled context. Python raises CancelledError here.
+					return fail("cancelled", "tool call cancelled", attempt)
 				case <-timer.C:
 				}
 			}

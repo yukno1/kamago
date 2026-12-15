@@ -123,6 +123,25 @@ func TestBashToolInvoke(t *testing.T) {
 	}
 }
 
+func TestTruncateBashOutputMultibyte(t *testing.T) {
+	// 40k CJK chars = 120k bytes (> 64KB). Python slices the decoded string
+	// by character, so all 40k chars survive; byte slicing would keep ~21k.
+	raw := []byte(strings.Repeat("界", 40*1024))
+	out := truncateBashOutput(raw, maxBashOutput)
+	body := strings.TrimSuffix(out, "\n[truncated]")
+	if got := len([]rune(body)); got != 40*1024 {
+		t.Fatalf("kept %d characters, want %d (byte-based slicing regresssion)", got, 40*1024)
+	}
+	if !strings.HasSuffix(out, "\n[truncated]") {
+		t.Fatal("missing truncation marker")
+	}
+	// Under the byte limit, no marker and content is verbatim.
+	small := strings.Repeat("界", 8)
+	if got := truncateBashOutput([]byte(small), maxBashOutput); got != small {
+		t.Fatalf("small output changed: %q", got)
+	}
+}
+
 func TestBashDecodeParams(t *testing.T) {
 	tool := NewBashTool()
 	cases := []struct {

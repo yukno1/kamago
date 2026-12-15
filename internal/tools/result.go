@@ -4,5 +4,5 @@ package tools
 type Result struct {
 	Content   string
 	IsError   bool
-	ErrorType string // runtime_error | timeout | schema_error | permission_denied | rate_limited
+	ErrorType string // runtime_error | timeout | cancelled | schema_error | permission_denied | rate_limited
 }

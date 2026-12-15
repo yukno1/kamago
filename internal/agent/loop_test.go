@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"kama/internal/eventbus"
@@ -11,6 +14,23 @@ import (
 	"kama/internal/protocol"
 	"kama/internal/tools"
 )
+
+// ssotString loads a verbatim fixed string from the shared baseline, so a
+// drift in a production constant is caught instead of mirrored by the test.
+func ssotString(t *testing.T, marker string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("..", "..", "testdata", "prompts", "fixed-strings.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if strings.HasPrefix(line, marker) {
+			return strings.TrimPrefix(line, marker)
+		}
+	}
+	t.Fatalf("fixed-strings.txt: marker %q not found", marker)
+	return ""
+}
 
 type fakeProvider struct {
 	responses []*llm.Response
@@ -61,8 +81,8 @@ func TestLoopEndTurnSuccess(t *testing.T) {
 	if ec.Status != "success" || ec.Result != "final" || ec.Step != 1 {
 		t.Fatalf("ec = %#v", ec)
 	}
-	if p.lastReq.System != baseSystemPrompt {
-		t.Fatalf("system prompt = %q", p.lastReq.System)
+	if want := ssotString(t, "core/loop.py:89 => "); p.lastReq.System != want {
+		t.Fatalf("system prompt = %q, want %q", p.lastReq.System, want)
 	}
 }
 
@@ -178,6 +198,7 @@ func TestLoopMaxTokensSyntheticResult(t *testing.T) {
 	if err := newLoop(p, bus).Run(context.Background(), ec); err != nil {
 		t.Fatal(err)
 	}
+	wantMaxTokensError := ssotString(t, "core/loop.py:143 => ")
 	found := false
 	for _, m := range ec.Messages {
 		var blocks []map[string]any
@@ -185,7 +206,7 @@ func TestLoopMaxTokensSyntheticResult(t *testing.T) {
 			continue // e.g. the initial string-content goal message
 		}
 		for _, b := range blocks {
-			if s, _ := b["content"].(string); s == maxTokensToolError {
+			if s, _ := b["content"].(string); s == wantMaxTokensError {
 				found = true
 			}
 		}

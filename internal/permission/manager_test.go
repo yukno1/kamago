@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -364,6 +365,36 @@ func TestManagerEvaluateUsesPolicies(t *testing.T) {
 	}
 	if got := m.Evaluate("unknown", nil); got != DecisionAsk {
 		t.Errorf("Evaluate(unknown) = %q, want ask", got)
+	}
+}
+
+func TestConcurrentAlwaysApprovalsDoNotLoseEntries(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "policy.toml")
+	m := NewManager(nil, path, 0)
+
+	const n = 8
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			tool := "tool" + string(rune('a'+i))
+			if !m.applyResponse("always_allow", "sess", tool) {
+				t.Errorf("always_allow should grant for %s", tool)
+			}
+		}(i)
+	}
+	wg.Wait()
+
+	got := LoadPolicyFile(path)
+	if len(got) != n {
+		t.Fatalf("persisted %d entries after %d concurrent always_allow, want %d: %v", len(got), n, n, got)
+	}
+	for i := 0; i < n; i++ {
+		tool := "tool" + string(rune('a'+i))
+		if got[tool] != "allow" {
+			t.Errorf("entry %s = %q, want allow", tool, got[tool])
+		}
 	}
 }
 

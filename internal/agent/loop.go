@@ -72,6 +72,13 @@ func (l *AgentLoop) Run(ctx context.Context, ec *ExecutionContext) error {
 		case "tool_use":
 			for _, tc := range resp.ToolCalls {
 				res := tools.InvokeTool(ctx, l.Registry, tc, l.Bus, ec.RunID, l.InvokeOptions)
+				if ctx.Err() != nil {
+					// Cancellation during a tool call escapes invoke_tool in the
+					// Python source; mark cancelled and re-raise rather than
+					// feeding a synthetic result back to the model.
+					ec.MarkFailed("cancelled")
+					return ctx.Err()
+				}
 				ec.AddToolResult(tc.ID, res.Content, res.IsError)
 			}
 		case "max_tokens":

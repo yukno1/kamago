@@ -49,8 +49,13 @@ func (b *Bus) Subscribe(fn Subscriber) Unsubscribe {
 
 // Publish delivers ev to every current subscriber in registration order.
 // ctx is carried for parity with the Go call shape; cancellation does not
-// alter delivery, matching the source's synchronous dispatch.
+// alter delivery, matching the source's synchronous dispatch. A nil *Bus is a
+// valid no-op sink so callers (and the "never throws" tool pipeline) can
+// publish unconditionally before P4 wires a real bus.
 func (b *Bus) Publish(_ context.Context, ev protocol.Event) {
+	if b == nil {
+		return
+	}
 	for _, s := range b.subs {
 		b.deliver(s, ev)
 	}

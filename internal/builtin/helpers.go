@@ -123,3 +123,17 @@ func truncateBytes(raw []byte, limit int) string {
 	}
 	return strings.ToValidUTF8(string(raw), "\uFFFD")
 }
+
+// truncateBashOutput mirrors bash.py:69-72: the truncation decision uses the
+// raw byte length, but the slice is taken over the decoded string by character
+// count (Python str slicing is by code point, not byte).
+func truncateBashOutput(raw []byte, limit int) string {
+	if len(raw) <= limit {
+		return strings.ToValidUTF8(string(raw), "\uFFFD")
+	}
+	runes := []rune(strings.ToValidUTF8(string(raw), "\uFFFD"))
+	if len(runes) > limit {
+		runes = runes[:limit]
+	}
+	return string(runes) + "\n[truncated]"
+}

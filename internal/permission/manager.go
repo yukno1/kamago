@@ -25,6 +25,7 @@ type pendingRequest struct {
 // and keeps session/persistent "always" caches (manager.py:37-56).
 type Manager struct {
 	mu               sync.Mutex
+	persistMu        sync.Mutex // serializes always_* snapshot → disk write
 	policies         map[string]ToolPolicy
 	policyFile       string // empty disables persistence
 	timeout          time.Duration
@@ -227,30 +228,29 @@ func (m *Manager) dropPending(toolUseID string, request *pendingRequest) {
 
 // applyResponse mirrors manager.py:158-190. Persistence failures are
 // intentionally swallowed, matching the Python logger.exception behavior.
+// persistMu is held from the in-memory update through the disk write so two
+// concurrent always_* approvals cannot overwrite each other's snapshot.
 func (m *Manager) applyResponse(decision, sessionID, toolName string) bool {
 	allow := decision == "allow_once" || decision == "always_allow"
 
-	var snapshot map[string]string
-	shouldSave := false
 	switch decision {
-	case "always_allow":
-		m.mu.Lock()
-		m.sessionAlways[sessionToolKey{sessionID, toolName}] = "allow"
-		m.persistentAlways[toolName] = "allow"
-		snapshot = copyStringMap(m.persistentAlways)
-		m.mu.Unlock()
-		shouldSave = true
-	case "always_deny":
-		m.mu.Lock()
-		m.sessionAlways[sessionToolKey{sessionID, toolName}] = "deny"
-		m.persistentAlways[toolName] = "deny"
-		snapshot = copyStringMap(m.persistentAlways)
-		m.mu.Unlock()
-		shouldSave = true
-	}
+	case "always_allow", "always_deny":
+		value := "allow"
+		if decision == "always_deny" {
+			value = "deny"
+		}
+		m.persistMu.Lock()
+		defer m.persistMu.Unlock()
 
-	if shouldSave && m.policyFile != "" {
-		_ = SavePolicyFile(snapshot, m.policyFile)
+		m.mu.Lock()
+		m.sessionAlways[sessionToolKey{sessionID, toolName}] = value
+		m.persistentAlways[toolName] = value
+		snapshot := copyStringMap(m.persistentAlways)
+		m.mu.Unlock()
+
+		if m.policyFile != "" {
+			_ = SavePolicyFile(snapshot, m.policyFile)
+		}
 	}
 	return allow
 }

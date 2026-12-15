@@ -9,16 +9,24 @@ import (
 	"strings"
 )
 
-// policyPath resolves an empty path to ~/.kama/policy.toml (storage.py:5).
+// policyPath resolves an empty path to ~/.kama/policy.toml and expands a
+// leading ~ on any explicit path, matching Path.expanduser() in storage.py:10,34.
 func policyPath(path string) string {
-	if path != "" {
-		return path
-	}
 	home, err := os.UserHomeDir()
-	if err != nil {
-		return filepath.Join(".kama", "policy.toml")
+
+	if path == "" {
+		if err != nil {
+			return filepath.Join(".kama", "policy.toml")
+		}
+		return filepath.Join(home, ".kama", "policy.toml")
 	}
-	return filepath.Join(home, ".kama", "policy.toml")
+	if path == "~" || strings.HasPrefix(path, "~/") || strings.HasPrefix(path, `~\`) {
+		if err != nil {
+			return path
+		}
+		return filepath.Join(home, strings.TrimLeft(path[1:], `/\`))
+	}
+	return path
 }
 
 // LoadPolicyFile reads only the [always] section of a policy.toml and keeps

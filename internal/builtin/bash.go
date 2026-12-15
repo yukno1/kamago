@@ -90,12 +90,12 @@ func (t *BashTool) Invoke(ctx context.Context, params any) (tools.Result, error)
 	}
 	if err != nil {
 		if exitErr, ok := err.(*exec.ExitError); ok {
-			return runtimeErrorf("[exit %d]\n%s", exitErr.ExitCode(), truncateBytes(output, maxBashOutput)), nil
+			return runtimeErrorf("[exit %d]\n%s", exitErr.ExitCode(), truncateBashOutput(output, maxBashOutput)), nil
 		}
 		return runtimeError(err.Error()), nil
 	}
 
-	out := truncateBytes(output, maxBashOutput)
+	out := truncateBashOutput(output, maxBashOutput)
 	if out == "" {
 		return tools.Result{Content: "[no output]"}, nil
 	}
