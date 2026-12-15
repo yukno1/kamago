@@ -22,20 +22,21 @@ type ToolSchema struct {
 	InputSchema json.RawMessage `json:"input_schema"`
 }
 
-// UsageStats mirrors types.py usage counters.
+// UsageStats mirrors types.py usage counters. JSON tags match dataclasses.asdict
+// keys so TracingProvider embeds the same field names as core/trace/provider.py.
 type UsageStats struct {
-	InputTokens              int
-	OutputTokens             int
-	CacheReadInputTokens     int
-	CacheCreationInputTokens int
-	ContextPct               float64
+	InputTokens              int     `json:"input_tokens"`
+	OutputTokens             int     `json:"output_tokens"`
+	CacheReadInputTokens     int     `json:"cache_read_input_tokens"`
+	CacheCreationInputTokens int     `json:"cache_creation_input_tokens"`
+	ContextPct               float64 `json:"context_pct"`
 }
 
 // ToolCallBlock is one tool_use block returned by the model.
 type ToolCallBlock struct {
-	ID    string
-	Name  string
-	Input json.RawMessage
+	ID    string          `json:"id"`
+	Name  string          `json:"name"`
+	Input json.RawMessage `json:"input"`
 }
 
 // Response is the provider result. ThinkingBlocks preserves signature bytes.

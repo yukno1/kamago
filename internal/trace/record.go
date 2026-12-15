@@ -18,13 +18,15 @@ const (
 	LayerLLM   = "llm"
 )
 
-// Kind values emitted in P1 (5 kinds, 4 emit sites).
+// Kind values: 5 IPC/event kinds from P1 plus the two LLM trace kinds (P2).
 const (
-	KindCommand  = "command"
-	KindResponse = "response"
-	KindError    = "error"
-	KindPush     = "push"
-	KindEvent    = "event"
+	KindCommand     = "command"
+	KindResponse    = "response"
+	KindError       = "error"
+	KindPush        = "push"
+	KindEvent       = "event"
+	KindAPICall     = "api_call"
+	KindAPIResponse = "api_response"
 )
 
 // Record mirrors core/trace/record.py:8-22. Optional fields are pointers so
