@@ -1,6 +1,6 @@
 # KamaClaude Python → Go 迁移计划
 
-> 状态：实施中（P0/P1 均已完成并提交 `bebdad9`，git 已初始化、分支 `main`；下一步 P2 LLM 层）· 初稿日期：2026-12-10 · 最近更新：2026-12-15
+> 状态：实施中（P0/P1 已完成并提交 `bebdad9`，P2 LLM 层已完成并提交 `12e1e22`，P3 工具+权限+主循环实施中；git 已初始化、分支 `main`）· 初稿日期：2026-12-10 · 最近更新：2026-12-15
 > 源项目：`../KamaClaude`（Python，只读参照）· 目标项目：本仓库 `kamago`（Go，全新代码）
 > 源基线指纹：`src/` 下 85 个 `.py` 文件共 7228 行；测试函数 268 个（unit 257 + integration 11；目录内全部 `.py` 为 unit 38 + integration 6，含 `__init__.py`，真实测试模块为 37 + 5）；版本号 `0.0.1`（`../KamaClaude/src/kama_claude/__init__.py:1`）。源项目不是 git 仓库，基线以文件内容为准，已于 2026-12-11 复测一致。
 
