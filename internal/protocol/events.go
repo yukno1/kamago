@@ -1,6 +1,8 @@
 package protocol
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"time"
 )
@@ -20,6 +22,16 @@ func (b eventBase) RunID() string     { return b.Run }
 // +00:00 suffix, never the RFC3339 "Z" form.
 func NowISO() string {
 	return time.Now().UTC().Format("2006-01-02T15:04:05.000000-07:00")
+}
+
+// NewRunID returns the single canonical "YYYYMMDD-HHMMSS-<6 hex>" form from
+// core/runs.py, shared by agent runs and child subagent runs.
+func NewRunID() string {
+	raw := make([]byte, 4)
+	if _, err := rand.Read(raw); err != nil {
+		return time.Now().UTC().Format("20060102-150405") + "-000000"
+	}
+	return time.Now().UTC().Format("20060102-150405") + "-" + hex.EncodeToString(raw)[:6]
 }
 
 // --- 24 concrete events (core/bus/events.py) ---

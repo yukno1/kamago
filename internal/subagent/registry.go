@@ -1,6 +1,9 @@
 package subagent
 
-import "sync"
+import (
+	"context"
+	"sync"
+)
 
 // TaskEntry tracks a background child. The source keeps task+context forever
 // (registry.py has no cleanup); Go keeps the finished output available to
@@ -11,31 +14,43 @@ type TaskEntry struct {
 	out       RunOutput
 	err       error
 	cancelled bool
+	ctx       context.Context
+	cancel    context.CancelFunc
 }
 
-func newTaskEntry() *TaskEntry { return &TaskEntry{done: make(chan struct{})} }
+func newTaskEntry(parent context.Context) *TaskEntry {
+	ctx, cancel := context.WithCancel(parent)
+	return &TaskEntry{done: make(chan struct{}), ctx: ctx, cancel: cancel}
+}
 
+// finish records the terminal state exactly once. All field writes are inside
+// once.Do so a concurrent CancelAll cannot race with the child's own finish.
 func (e *TaskEntry) finish(out RunOutput, err error, cancelled bool) {
-	e.out = out
-	e.err = err
-	e.cancelled = cancelled
-	e.once.Do(func() { close(e.done) })
+	e.once.Do(func() {
+		e.out = out
+		e.err = err
+		e.cancelled = cancelled
+		close(e.done)
+	})
 }
 
 func (e *TaskEntry) wait() { <-e.done }
 
 // BackgroundTaskRegistry mirrors core/subagent/registry.py with Go-safe locking.
 type BackgroundTaskRegistry struct {
-	mu    sync.Mutex
-	tasks map[string]*TaskEntry
+	mu     sync.Mutex
+	tasks  map[string]*TaskEntry
+	ctx    context.Context
+	cancel context.CancelFunc
 }
 
 func NewRegistry() *BackgroundTaskRegistry {
-	return &BackgroundTaskRegistry{tasks: map[string]*TaskEntry{}}
+	ctx, cancel := context.WithCancel(context.Background())
+	return &BackgroundTaskRegistry{tasks: map[string]*TaskEntry{}, ctx: ctx, cancel: cancel}
 }
 
 func (r *BackgroundTaskRegistry) register(runID string) *TaskEntry {
-	e := newTaskEntry()
+	e := newTaskEntry(r.ctx)
 	r.mu.Lock()
 	r.tasks[runID] = e
 	r.mu.Unlock()
@@ -52,11 +67,16 @@ func (r *BackgroundTaskRegistry) get(runID string) (*TaskEntry, bool) {
 	return e, ok
 }
 
-// CancelAll rejects every pending child on daemon shutdown (best effort).
+// CancelAll cancels every background child and marks it cancelled on daemon
+// shutdown (best effort). The child's own finish becomes a no-op via once.Do.
 func (r *BackgroundTaskRegistry) CancelAll() {
+	if r == nil {
+		return
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, e := range r.tasks {
+		e.cancel()
 		e.finish(RunOutput{}, nil, true)
 	}
 }

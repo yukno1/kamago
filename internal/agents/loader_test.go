@@ -60,3 +60,12 @@ func TestSearchOrderAndParseFailure(t *testing.T) {
 		t.Fatalf("parse failure must return nil, got %+v", got)
 	}
 }
+
+func TestLoadRejectsPathTraversal(t *testing.T) {
+	l := New(t.TempDir(), t.TempDir())
+	for _, name := range []string{"../secret", `..\secret`, "a/b", ".", "..", ""} {
+		if got := l.Load(name); got != nil {
+			t.Fatalf("Load(%q) = %+v, want nil", name, got)
+		}
+	}
+}

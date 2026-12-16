@@ -224,7 +224,7 @@ func TestP5ToolsRegisteredInOrderAndWhitelisted(t *testing.T) {
 
 	in := testRunInput("goal", "run-p5")
 	in.NoteSink = &stubNoteSink{}
-	reg := r.buildRegistry(in, filepath.Join(t.TempDir(), ".tasks"))
+	reg := r.buildRegistry(in, filepath.Join(t.TempDir(), ".tasks"), t.TempDir())
 	var names []string
 	for _, schema := range reg.ToolSchemas() {
 		names = append(names, schema.Name)
@@ -245,7 +245,7 @@ func TestP5ToolsRegisteredInOrderAndWhitelisted(t *testing.T) {
 
 	// Whitelist restricts P5 tools too.
 	in.Whitelist = []string{"spawn_agent", "srv__echo"}
-	reg = r.buildRegistry(in, filepath.Join(t.TempDir(), ".tasks"))
+	reg = r.buildRegistry(in, filepath.Join(t.TempDir(), ".tasks"), t.TempDir())
 	names = nil
 	for _, schema := range reg.ToolSchemas() {
 		names = append(names, schema.Name)

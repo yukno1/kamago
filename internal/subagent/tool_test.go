@@ -195,3 +195,35 @@ func TestAgentResultCancelledAndExceptionBranches(t *testing.T) {
 		t.Fatalf("empty result branch = %+v", res)
 	}
 }
+
+func TestCancelAllCancelsBackgroundChild(t *testing.T) {
+	tasks := NewRegistry()
+	runner := &fakeRunner{delay: 5 * time.Second, out: RunOutput{Status: "success", Result: "should not win"}}
+	tool := newTestTool(t, runner, 0, tasks)
+	res, _ := tool.Invoke(context.Background(), spawnParams{
+		Description: "bg", Prompt: "work", RunInBackground: true,
+	})
+	if res.IsError {
+		t.Fatalf("spawn = %+v", res)
+	}
+	start := strings.Index(res.Content, "run_id=") + len("run_id=")
+	id := res.Content[start : strings.Index(res.Content[start:], ".")+start]
+
+	tasks.CancelAll()
+	rt := NewAgentResultTool(tasks)
+	got, _ := rt.Invoke(context.Background(), id)
+	if !got.IsError || got.Content != cancelledMessage {
+		t.Fatalf("after CancelAll = %+v", got)
+	}
+}
+
+func TestFinishFirstResultWins(t *testing.T) {
+	e := newTaskEntry(context.Background())
+	e.finish(RunOutput{Status: "success", Result: "real"}, nil, false)
+	// A later CancelAll-style finish must not overwrite the real result.
+	e.finish(RunOutput{}, nil, true)
+	<-e.done
+	if e.cancelled || e.out.Result != "real" {
+		t.Fatalf("out=%+v cancelled=%v", e.out, e.cancelled)
+	}
+}

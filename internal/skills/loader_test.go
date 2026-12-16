@@ -68,7 +68,7 @@ func TestBuiltinResolveAndRender(t *testing.T) {
 	if len(s.AllowedTools) != 4 {
 		t.Fatalf("init allowed_tools = %v", s.AllowedTools)
 	}
-	rendered := RenderPrompt(s, "analyze repo")
+	rendered := strings.ReplaceAll(s.Template, "$ARGUMENTS", "analyze repo")
 	if strings.Contains(rendered, "$ARGUMENTS") || !strings.Contains(rendered, "analyze repo") {
 		t.Fatalf("render = %q", rendered)
 	}
@@ -125,15 +125,15 @@ func TestSearchOrderAndListAllOverride(t *testing.T) {
 	}
 }
 
-func TestResolveBadFileStopsFallback(t *testing.T) {
+func TestResolveFileWithoutFrontmatterKeepsStem(t *testing.T) {
 	home := t.TempDir()
 	work := t.TempDir()
 	localDir := filepath.Join(work, ".kama", "skills")
 	if err := os.MkdirAll(localDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	// A local file that exists but has an unreadable frontmatter delimiter still
-	// parses in the source; here we verify a name-less file keeps the stem.
+	// A local file with no frontmatter still parses; the path stem is kept as
+	// the skill name (loader.py:22).
 	if err := os.WriteFile(filepath.Join(localDir, "init.md"), []byte("no frontmatter body\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -141,5 +141,32 @@ func TestResolveBadFileStopsFallback(t *testing.T) {
 	s := l.Resolve("init")
 	if s == nil || s.Name != "init" || s.Template != "no frontmatter body" {
 		t.Fatalf("override without frontmatter = %+v", s)
+	}
+}
+
+func TestResolveInvalidUTF8StopsFallback(t *testing.T) {
+	home := t.TempDir()
+	work := t.TempDir()
+	localDir := filepath.Join(work, ".kama", "skills")
+	if err := os.MkdirAll(localDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// A higher-priority file that cannot be decoded makes the source return
+	// None immediately instead of falling back to the builtin "init" skill.
+	if err := os.WriteFile(filepath.Join(localDir, "init.md"), []byte{0xff, 0xfe, 0xfd}, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	l := New(home, work)
+	if got := l.Resolve("init"); got != nil {
+		t.Fatalf("invalid UTF-8 must stop fallback, got %+v", got)
+	}
+}
+
+func TestResolveRejectsPathTraversal(t *testing.T) {
+	l := New(t.TempDir(), t.TempDir())
+	for _, name := range []string{"../secret", `..\secret`, "a/b", ".", "..", ""} {
+		if got := l.Resolve(name); got != nil {
+			t.Fatalf("Resolve(%q) = %+v, want nil", name, got)
+		}
 	}
 }

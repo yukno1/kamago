@@ -2,15 +2,11 @@ package subagent
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
-	"time"
 
 	"kama/internal/agents"
 	"kama/internal/builtin"
@@ -86,11 +82,19 @@ func (t *SpawnAgentTool) DecodeParams(raw json.RawMessage) (any, error) {
 			return p, fmt.Errorf("invalid params: %v", err)
 		}
 	}
-	if strings.TrimSpace(p.Description) == "" {
-		return p, errors.New("description is required")
-	}
-	if strings.TrimSpace(p.Prompt) == "" {
-		return p, errors.New("prompt is required")
+	// Python's SpawnAgentParams declares plain str fields with no validators,
+	// so empty strings are accepted; only key presence is required (schema
+	// "required"). Match that contract instead of rejecting blanks.
+	var keys map[string]json.RawMessage
+	if len(raw) > 0 && string(raw) != "null" {
+		if err := json.Unmarshal(raw, &keys); err == nil {
+			if _, ok := keys["description"]; !ok {
+				return p, errors.New("description is required")
+			}
+			if _, ok := keys["prompt"]; !ok {
+				return p, errors.New("prompt is required")
+			}
+		}
 	}
 	return p, nil
 }
@@ -148,9 +152,14 @@ func (t *SpawnAgentTool) Invoke(ctx context.Context, params any) (res tools.Resu
 	if p.RunInBackground {
 		entry := t.opts.Tasks.register(childRunID)
 		go func() {
-			bgCtx := context.Background()
+			// Derive from the registry context so CancelAll can abort the
+			// child on daemon shutdown; it is independent of the spawning
+			// request ctx by design (background = fire-and-forget).
+			bgCtx := entry.ctx
 			bgOut, bgErr := t.opts.Runner.RunChild(bgCtx, in)
-			t.publishFinished(bgCtx, childRunID, bgOut)
+			if bgCtx.Err() == nil {
+				t.publishFinished(bgCtx, childRunID, bgOut)
+			}
 			entry.finish(bgOut, bgErr, errors.Is(bgErr, context.Canceled))
 		}()
 		return tools.Result{Content: fmt.Sprintf(
@@ -231,14 +240,8 @@ func (t *SpawnAgentTool) buildChildRegistry(childBus *eventbus.Bus, childRunID s
 	return reg
 }
 
-// newRunID mirrors core/runs.py's "YYYYMMDD-HHMMSS-<6 hex>" form.
-func newRunID() string {
-	raw := make([]byte, 4)
-	if _, err := rand.Read(raw); err != nil {
-		return time.Now().UTC().Format("20060102-150405") + "-000000"
-	}
-	return time.Now().UTC().Format("20060102-150405") + "-" + hex.EncodeToString(raw)[:6]
-}
+// newRunID delegates to the shared canonical implementation in protocol.
+func newRunID() string { return protocol.NewRunID() }
 
 // AgentResultTool mirrors core/subagent/tool.py:282-328.
 type AgentResultTool struct {

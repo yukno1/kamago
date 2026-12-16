@@ -28,6 +28,10 @@ const readTimeout = 30 * time.Second
 // ErrUnavailable mirrors McpServerUnavailableError (transport/timeout/bad state).
 var ErrUnavailable = errors.New("mcp server unavailable")
 
+// errReadTimeout is deliberately non-sticky: a slow response must not
+// permanently disable an otherwise healthy server (client.py retries).
+var errReadTimeout = errors.New("MCP server read timeout")
+
 // ToolError mirrors McpToolError (application-level error from the server).
 type ToolError struct{ Message string }
 
@@ -54,6 +58,8 @@ type Client struct {
 	writer    io.Writer
 	closer    io.Closer
 	proc      *os.Process
+	waitDone  chan struct{} // closed by the single cmd.Wait() owner
+	readDone  chan struct{} // closed by readLoop before cmd.Wait() is called
 	logger    *slog.Logger
 	lines     chan lineResult
 	done      chan struct{}
@@ -94,8 +100,9 @@ func ConnectStdio(ctx context.Context, command string, args []string, env map[st
 	go drainStderr(stderr, logger)
 	c := newClient(stdout, stdin, stdout, logger)
 	c.proc = cmd.Process
+	c.waitDone = make(chan struct{})
 	go c.releaseOnExit(ctx, cmd)
-	if err := c.initialize(); err != nil {
+	if err := c.initialize(ctx); err != nil {
 		_ = c.Close()
 		return nil, err
 	}
@@ -114,7 +121,7 @@ func ConnectTCP(ctx context.Context, host string, port int, logger *slog.Logger)
 		return nil, err
 	}
 	c := newClient(conn, conn, conn, logger)
-	if err := c.initialize(); err != nil {
+	if err := c.initialize(ctx); err != nil {
 		_ = c.Close()
 		return nil, err
 	}
@@ -125,47 +132,74 @@ func newClient(r io.Reader, w io.Writer, closer io.Closer, logger *slog.Logger) 
 	c := &Client{
 		reader: bufio.NewReader(r), writer: w, closer: closer, logger: logger,
 		lines: make(chan lineResult, 1), done: make(chan struct{}),
+		readDone: make(chan struct{}),
 	}
 	go c.readLoop()
 	return c
 }
 
+// readLoop never closes c.lines: a closed channel would make nextLine spin on
+// zero values forever while call() holds c.mu. Terminal conditions are sent as
+// lineResult errors, and done is signalled so waiters exit promptly.
 func (c *Client) readLoop() {
-	defer close(c.lines)
+	defer close(c.readDone)
 	for {
-		line, err := c.reader.ReadBytes('\n')
+		line, err := c.readLimitedLine()
 		if err != nil {
-			select {
-			case c.lines <- lineResult{err: err}:
-			case <-c.done:
-			}
+			c.deliver(lineResult{err: err})
+			c.signalDone()
 			return
 		}
-		if len(line) > streamLimit {
-			select {
-			case c.lines <- lineResult{err: fmt.Errorf("MCP response too large (>%dMB)", streamLimit/1024/1024)}:
-			case <-c.done:
-			}
-			return
-		}
-		select {
-		case c.lines <- lineResult{line: line}:
-		case <-c.done:
+		if !c.deliver(lineResult{line: line}) {
 			return
 		}
 	}
 }
 
-func (c *Client) releaseOnExit(ctx context.Context, cmd *exec.Cmd) {
-	waitDone := make(chan struct{})
-	go func() { _ = cmd.Wait(); close(waitDone) }()
+// deliver returns false when the client is closing; the caller then stops.
+func (c *Client) deliver(res lineResult) bool {
 	select {
-	case <-waitDone:
+	case c.lines <- res:
+		return true
+	case <-c.done:
+		return false
+	}
+}
+
+// readLimitedLine enforces streamLimit while reading, so a hostile server
+// cannot allocate an unbounded line before the size check (client.py uses
+// open_connection(limit=64MB) for the same guarantee).
+func (c *Client) readLimitedLine() ([]byte, error) {
+	var buf []byte
+	for {
+		frag, err := c.reader.ReadSlice('\n')
+		if len(buf)+len(frag) > streamLimit {
+			return nil, fmt.Errorf("MCP response too large (>%dMB)", streamLimit/1024/1024)
+		}
+		buf = append(buf, frag...)
+		if err == nil {
+			return buf, nil
+		}
+		if err != bufio.ErrBufferFull {
+			return nil, err
+		}
+	}
+}
+
+// releaseOnExit owns the single cmd.Wait(). It waits for readLoop to finish
+// before reaping, so Cmd.Wait never closes stdout under an active reader.
+func (c *Client) releaseOnExit(ctx context.Context, cmd *exec.Cmd) {
+	go func() {
+		<-c.readDone
+		_ = cmd.Wait()
+		close(c.waitDone)
 		c.signalDone()
+	}()
+	select {
 	case <-ctx.Done():
 		_ = c.Close()
-		<-waitDone
-		c.signalDone()
+	case <-c.done:
+		// Close() was called elsewhere; the wait goroutine above reaps.
 	}
 }
 
@@ -178,8 +212,8 @@ func drainStderr(r io.Reader, logger *slog.Logger) {
 	}
 }
 
-func (c *Client) initialize() error {
-	if _, err := c.call("initialize", map[string]any{
+func (c *Client) initialize(ctx context.Context) error {
+	if _, err := c.call(ctx, "initialize", map[string]any{
 		"protocolVersion": "2024-11-05",
 		"capabilities":    map[string]any{},
 		"clientInfo":      map[string]any{"name": "kama-claude", "version": "0.1"},
@@ -190,59 +224,61 @@ func (c *Client) initialize() error {
 }
 
 // ListTools returns the tools advertised by the server (client.py:82-91).
-func (c *Client) ListTools() ([]ToolDef, error) {
-	result, err := c.call("tools/list", map[string]any{})
+func (c *Client) ListTools(ctx context.Context) ([]ToolDef, error) {
+	result, err := c.call(ctx, "tools/list", map[string]any{})
 	if err != nil {
 		return nil, err
 	}
-	raw, _ := json.Marshal(result["tools"])
-	if len(raw) == 0 || string(raw) == "null" {
-		return nil, nil
+	raw, ok := result["tools"].([]any)
+	if !ok {
+		return nil, fmt.Errorf("mcp tools/list: missing tools array")
 	}
-	var items []struct {
-		Name        string          `json:"name"`
-		Description string          `json:"description"`
-		InputSchema json.RawMessage `json:"inputSchema"`
-	}
-	if err := json.Unmarshal(raw, &items); err != nil {
-		return nil, err
-	}
-	out := make([]ToolDef, 0, len(items))
-	for _, it := range items {
-		out = append(out, ToolDef{Name: it.Name, Description: it.Description, InputSchema: it.InputSchema})
+	out := make([]ToolDef, 0, len(raw))
+	for _, item := range raw {
+		m, _ := item.(map[string]any)
+		if m == nil {
+			continue
+		}
+		name, _ := m["name"].(string)
+		desc, _ := m["description"].(string)
+		schema, err := json.Marshal(m["inputSchema"])
+		if err != nil {
+			return nil, fmt.Errorf("mcp tools/list: schema: %w", err)
+		}
+		out = append(out, ToolDef{Name: name, Description: desc, InputSchema: schema})
 	}
 	return out, nil
 }
 
 // CallTool calls a tool and joins all text content blocks with newlines
 // (client.py:94-100).
-func (c *Client) CallTool(name string, args map[string]any) (string, error) {
-	result, err := c.call("tools/call", map[string]any{"name": name, "arguments": args})
+func (c *Client) CallTool(ctx context.Context, name string, args map[string]any) (string, error) {
+	result, err := c.call(ctx, "tools/call", map[string]any{"name": name, "arguments": args})
 	if err != nil {
 		return "", err
 	}
-	raw, _ := json.Marshal(result["content"])
-	var items []struct {
-		Type string `json:"type"`
-		Text any    `json:"text"`
+	raw, ok := result["content"].([]any)
+	if !ok {
+		return "", fmt.Errorf("mcp tools/call: missing content array")
 	}
-	if len(raw) > 0 && string(raw) != "null" {
-		_ = json.Unmarshal(raw, &items)
-	}
-	parts := make([]string, 0, len(items))
-	for _, it := range items {
-		if it.Type == "text" {
-			if s, ok := it.Text.(string); ok {
-				parts = append(parts, s)
-			} else {
-				parts = append(parts, fmt.Sprint(it.Text))
-			}
+	parts := make([]string, 0, len(raw))
+	for _, item := range raw {
+		m, _ := item.(map[string]any)
+		if m == nil || m["type"] != "text" {
+			continue
+		}
+		switch v := m["text"].(type) {
+		case string:
+			parts = append(parts, v)
+		case nil:
+		default:
+			parts = append(parts, fmt.Sprint(v))
 		}
 	}
 	return strings.Join(parts, "\n"), nil
 }
 
-func (c *Client) call(method string, params map[string]any) (map[string]any, error) {
+func (c *Client) call(ctx context.Context, method string, params map[string]any) (map[string]any, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.broken != nil {
@@ -258,8 +294,13 @@ func (c *Client) call(method string, params map[string]any) (map[string]any, err
 		return nil, c.broken
 	}
 	for {
-		line, err := c.nextLine()
+		line, err := c.nextLine(ctx)
 		if err != nil {
+			// Cancellation and a single slow response are not transport
+			// failures; keep the connection usable (client.py parity).
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, errReadTimeout) {
+				return nil, err
+			}
 			c.broken = fmt.Errorf("%w: %v", ErrUnavailable, err)
 			return nil, c.broken
 		}
@@ -310,17 +351,21 @@ func (c *Client) writeLine(v any) error {
 	return err
 }
 
-func (c *Client) nextLine() ([]byte, error) {
+func (c *Client) nextLine(ctx context.Context) ([]byte, error) {
 	timer := time.NewTimer(readTimeout)
 	defer timer.Stop()
 	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-c.done:
+		return nil, fmt.Errorf("%w: connection closed", ErrUnavailable)
 	case res := <-c.lines:
 		if res.err != nil {
 			return nil, res.err
 		}
 		return res.line, nil
 	case <-timer.C:
-		return nil, fmt.Errorf("MCP server read timeout")
+		return nil, errReadTimeout
 	}
 }
 
@@ -330,7 +375,7 @@ func (c *Client) Close() error {
 	c.closeOnce.Do(func() {
 		c.signalDone()
 		if c.proc != nil {
-			err = terminateProcess(c.proc)
+			err = c.terminateProcess()
 		} else if c.closer != nil {
 			err = c.closer.Close()
 		}
@@ -338,26 +383,28 @@ func (c *Client) Close() error {
 	return err
 }
 
-func terminateProcess(proc *os.Process) error {
-	if proc == nil {
+// terminateProcess asks the child to stop and waits for the sole cmd.Wait()
+// owner in releaseOnExit. It never calls Wait itself (no double reap).
+func (c *Client) terminateProcess() error {
+	if c.proc == nil {
 		return nil
 	}
 	if runtime.GOOS != "windows" {
-		_ = proc.Signal(syscall.SIGTERM)
-		done := make(chan error, 1)
-		go func() { _, e := proc.Wait(); done <- e }()
+		_ = c.proc.Signal(syscall.SIGTERM)
 		select {
-		case err := <-done:
-			return err
-		case <-time.After(5 * time.Second):
+		case <-c.waitDone:
+			return nil
+		case <-time.After(2 * time.Second):
 		}
-	}
-	// Windows has no SIGTERM; taskkill /T also terminates descendants.
-	if runtime.GOOS == "windows" {
-		cmd := exec.Command("taskkill", "/PID", strconv.Itoa(proc.Pid), "/T", "/F")
+	} else {
+		// Windows has no SIGTERM; taskkill /T also terminates descendants.
+		cmd := exec.Command("taskkill", "/PID", strconv.Itoa(c.proc.Pid), "/T", "/F")
 		_ = cmd.Run()
 	}
-	return proc.Kill()
+	if err := c.proc.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
+		return err
+	}
+	return nil
 }
 
 func min(a, b int) int {

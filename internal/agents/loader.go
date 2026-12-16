@@ -40,6 +40,11 @@ func New(homeDir, workDir string) *Loader {
 // Load mirrors AgentProfileLoader.load: the first existing file is parsed;
 // a parse failure returns nil immediately without falling back (loader.py:22-29).
 func (l *Loader) Load(name string) *AgentProfile {
+	// subagent_type is model-controlled; reject separators and traversal so
+	// it cannot read .toml files outside the agent search roots.
+	if name == "" || strings.ContainsAny(name, `/\`) || name == "." || name == ".." {
+		return nil
+	}
 	localPath := filepath.Join(l.WorkDir, ".kama", "agents", name+".toml")
 	globalPath := filepath.Join(l.HomeDir, ".kama", "agents", name+".toml")
 	for _, path := range []string{localPath, globalPath} {

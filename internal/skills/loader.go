@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	assets "kama/assets/builtin"
 )
@@ -93,13 +94,31 @@ func unquote(s string) string {
 	return strings.Trim(strings.Trim(s, `"`), "'")
 }
 
+// safeName rejects path separators and traversal segments so a slash-command
+// or subagent_type cannot read files outside the skill/agent search roots.
+func safeName(name string) bool {
+	if name == "" || strings.ContainsAny(name, `/\`) {
+		return false
+	}
+	return name != "." && name != ".."
+}
+
 // Resolve follows the source search order. If a candidate file exists but
 // cannot be parsed, the source returns None immediately (no further fallback).
 func (l *Loader) Resolve(name string) *Skill {
+	if !safeName(name) {
+		return nil
+	}
 	for _, candidate := range l.searchPaths(name) {
 		raw, ok := candidate.read()
 		if !ok {
 			continue
+		}
+		// The source calls Path.read_text(encoding="utf-8") and returns None
+		// (without falling back) when decoding fails. Match that by stopping
+		// on invalid UTF-8 rather than continuing to a lower-priority tier.
+		if !utf8.Valid(raw) {
+			return nil
 		}
 		skill := ParseSkillText(string(raw))
 		if skill.Name == "" {
@@ -109,14 +128,6 @@ func (l *Loader) Resolve(name string) *Skill {
 		return &skill
 	}
 	return nil
-}
-
-// RenderPrompt replaces $ARGUMENTS with the supplied argument string.
-func RenderPrompt(s *Skill, arguments string) string {
-	if s == nil {
-		return ""
-	}
-	return strings.ReplaceAll(s.Template, "$ARGUMENTS", arguments)
 }
 
 type candidate struct {

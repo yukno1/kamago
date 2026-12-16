@@ -70,14 +70,9 @@ type Runner struct {
 	MCPTools         func() []tools.Tool
 }
 
-// NewRunID returns the UTC "YYYYMMDD-HHMMSS-<6 hex>" form from core/runs.py.
-func NewRunID() string {
-	raw := make([]byte, 4)
-	if _, err := rand.Read(raw); err != nil {
-		return time.Now().UTC().Format("20060102-150405") + "-000000"
-	}
-	return time.Now().UTC().Format("20060102-150405") + "-" + hex.EncodeToString(raw)[:6]
-}
+// NewRunID returns the canonical UTC run id; the implementation lives in
+// protocol so subagent runs and agent runs share one source.
+func NewRunID() string { return protocol.NewRunID() }
 
 // NewUUIDHex returns a 32-char hex string with uuid4 version/variant bits,
 // matching uuid.uuid4().hex used by the Python session manager.
@@ -199,7 +194,7 @@ func (r *Runner) execute(ctx context.Context, runID, runDir string, in RunInput,
 		provider = trace.NewTracingProvider(provider, r.Trace, r.Config.Trace.IncludeLLMPayload)
 	}
 
-	registry := r.buildRegistry(in, filepath.Join(runDir, ".tasks"))
+	registry := r.buildRegistry(in, filepath.Join(runDir, ".tasks"), filepath.Dir(runDir))
 	compactor := r.Compactor
 	if r.CompactorFactory != nil {
 		dir := in.SessionDir
@@ -225,7 +220,7 @@ func (r *Runner) execute(ctx context.Context, runID, runDir string, in RunInput,
 
 // buildRegistry follows runner.py:95-136: base tools, task tools, note_save,
 // then spawn_agent/agent_result and MCP tools (P5).
-func (r *Runner) buildRegistry(in RunInput, tasksDir string) *tools.Registry {
+func (r *Runner) buildRegistry(in RunInput, tasksDir, childRunsDir string) *tools.Registry {
 	allowed := map[string]bool{}
 	if len(in.Whitelist) > 0 {
 		for _, name := range in.Whitelist {
@@ -275,7 +270,7 @@ func (r *Runner) buildRegistry(in RunInput, tasksDir string) *tools.Registry {
 		opts := subagent.SpawnOptions{
 			Runner: r.SubagentRunner, ParentBus: r.Bus, ParentRunID: in.RunID,
 			Checker: r.Checker, MaxSteps: r.Config.Agent.MaxSteps,
-			Tasks: r.SubagentTasks, RunsDir: r.RunsDir, SessionID: in.SessionID,
+			Tasks: r.SubagentTasks, RunsDir: childRunsDir, SessionID: in.SessionID,
 			Profiles: r.ProfileLoader, TaskStore: r.TaskStoreFactory,
 			InvokeOptions: tools.InvokeOptions{Checker: r.Checker, SessionID: in.SessionID},
 		}

@@ -132,8 +132,9 @@ func TestSubscribeFiltersUnmatchedTopic(t *testing.T) {
 }
 
 // TestSkillSlashCommandEndToEnd drives the real RPC path: session.send_message
-// with a leading "/skill" must emit skill.invoked over the event subscription
-// and run with the skill's rendered goal and tool whitelist.
+// with a leading "/skill" must emit skill.invoked over the event subscription.
+// The rendered goal, system override and tool whitelist are asserted at the
+// session layer (manager_test.go); this test verifies the RPC/event wiring.
 func TestSkillSlashCommandEndToEnd(t *testing.T) {
 	a, client, events := startAppTestServer(t)
 	a.providerFactory = func() (llm.Provider, error) { return &appFakeProvider{}, nil }

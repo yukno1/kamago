@@ -15,10 +15,14 @@ import (
 type Manager struct {
 	clients map[string]*Client
 	tools   []*Tool
+	logger  *slog.Logger
 	mu      sync.Mutex
 }
 
 func NewManager() *Manager { return &Manager{clients: map[string]*Client{}} }
+
+// SetLogger attaches a logger so shutdown errors are observable.
+func (m *Manager) SetLogger(logger *slog.Logger) { m.logger = logger }
 
 // StartAll connects each server in order and discovers its tools.
 func (m *Manager) StartAll(ctx context.Context, servers []config.McpServerConfig, logger *slog.Logger) {
@@ -47,7 +51,7 @@ func (m *Manager) StartAll(ctx context.Context, servers []config.McpServerConfig
 				}
 				return
 			}
-			defs, err := client.ListTools()
+			defs, err := client.ListTools(ctx)
 			if err != nil {
 				_ = client.Close()
 				if logger != nil {
@@ -82,9 +86,12 @@ func (m *Manager) StopAll() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for name, client := range m.clients {
-		_ = client.Close()
+		if err := client.Close(); err != nil && m.logger != nil {
+			m.logger.Warn("mcp: error closing server", "server", name, "error", err)
+		}
 		delete(m.clients, name)
 	}
+	m.tools = nil
 }
 
 type errUnknownTransport string

@@ -10,7 +10,9 @@ import (
 	"net"
 	"os"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"kama/internal/config"
 )
@@ -19,8 +21,12 @@ import (
 // initialize frame, emits a bad line + notification before every response,
 // and returns configurable tool definitions/errors.
 type fakeServer struct {
-	init      map[string]any
-	toolError bool
+	mu         sync.Mutex
+	init       map[string]any
+	toolError  bool
+	closeEarly bool // drop the connection after the initialize response
+	hangTools  bool // never answer tools/call, leaving the client in-flight
+	hangDone   chan struct{}
 }
 
 func (s *fakeServer) serve(r io.Reader, w io.Writer) {
@@ -38,7 +44,9 @@ func (s *fakeServer) serve(r io.Reader, w io.Writer) {
 			continue // notification
 		}
 		if method == "initialize" {
+			s.mu.Lock()
 			s.init = req
+			s.mu.Unlock()
 		}
 		// send a bad line and a server notification before the response
 		_, _ = writer.WriteString("not json\n")
@@ -52,6 +60,10 @@ func (s *fakeServer) serve(r io.Reader, w io.Writer) {
 				{"name": "echo", "description": "echo tool", "inputSchema": map[string]any{"type": "object"}},
 			}}
 		case "tools/call":
+			if s.hangTools {
+				<-s.hangDone
+				continue
+			}
 			if s.toolError {
 				resp := map[string]any{"jsonrpc": "2.0", "id": id, "error": map[string]any{"code": -32000, "message": "boom"}}
 				raw, _ := json.Marshal(resp)
@@ -78,6 +90,9 @@ func (s *fakeServer) serve(r io.Reader, w io.Writer) {
 		raw, _ := json.Marshal(resp)
 		_, _ = writer.WriteString(string(raw) + "\n")
 		_ = writer.Flush()
+		if s.closeEarly && method == "initialize" {
+			return // connection close surfaces as ErrUnavailable on the next call
+		}
 	}
 }
 
@@ -115,19 +130,22 @@ func TestClientTCPHandshakeListCall(t *testing.T) {
 	}
 	defer c.Close()
 
-	initParams, _ := fake.init["params"].(map[string]any)
+	fake.mu.Lock()
+	initFrame := fake.init
+	fake.mu.Unlock()
+	initParams, _ := initFrame["params"].(map[string]any)
 	if initParams["protocolVersion"] != "2024-11-05" {
-		t.Fatalf("init frame = %+v", fake.init)
+		t.Fatalf("init frame = %+v", initFrame)
 	}
 	clientInfo, _ := initParams["clientInfo"].(map[string]any)
 	if clientInfo["name"] != "kama-claude" || clientInfo["version"] != "0.1" {
 		t.Fatalf("clientInfo = %+v", clientInfo)
 	}
-	defs, err := c.ListTools()
+	defs, err := c.ListTools(context.Background())
 	if err != nil || len(defs) != 1 || defs[0].Name != "echo" {
 		t.Fatalf("tools = %+v err=%v", defs, err)
 	}
-	text, err := c.CallTool("echo", map[string]any{"value": "hello"})
+	text, err := c.CallTool(context.Background(), "echo", map[string]any{"value": "hello"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,7 +165,7 @@ func TestClientToolErrorAndUnavailable(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer c.Close()
-	_, err = c.CallTool("echo", map[string]any{})
+	_, err = c.CallTool(context.Background(), "echo", map[string]any{})
 	var toolErr *ToolError
 	if !errors.As(err, &toolErr) || !strings.Contains(err.Error(), "boom (code=-32000)") {
 		t.Fatalf("tool error = %v", err)
@@ -203,8 +221,83 @@ func TestClientStdioHandshake(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer c.Close()
-	defs, err := c.ListTools()
+	defs, err := c.ListTools(context.Background())
 	if err != nil || len(defs) != 1 {
 		t.Fatalf("stdio tools = %+v err=%v", defs, err)
+	}
+}
+
+func TestUnavailableMapping(t *testing.T) {
+	fake := &fakeServer{closeEarly: true}
+	addr := startFakeTCP(t, fake)
+	host, portStr, _ := net.SplitHostPort(addr)
+	var port int
+	fmt.Sscan(portStr, &port)
+	c, err := ConnectTCP(context.Background(), host, port, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	_, err = c.CallTool(context.Background(), "echo", map[string]any{})
+	if !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("expected ErrUnavailable, got %v", err)
+	}
+	tool := NewTool(c, "srv", ToolDef{Name: "echo"})
+	res, invokeErr := tool.Invoke(context.Background(), map[string]any{})
+	if invokeErr != nil || !res.IsError || !strings.Contains(res.Content, "mcp server 'srv' unavailable:") {
+		t.Fatalf("invoke = %+v err=%v", res, invokeErr)
+	}
+}
+
+func TestCallCancelledByContext(t *testing.T) {
+	fake := &fakeServer{}
+	addr := startFakeTCP(t, fake)
+	host, portStr, _ := net.SplitHostPort(addr)
+	var port int
+	fmt.Sscan(portStr, &port)
+	c, err := ConnectTCP(context.Background(), host, port, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // already-cancelled context must abort immediately
+	_, err = c.CallTool(ctx, "echo", map[string]any{})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+	// Cancellation must not poison the connection (non-sticky).
+	if _, err := c.CallTool(context.Background(), "echo", map[string]any{}); err != nil {
+		t.Fatalf("call after cancel = %v", err)
+	}
+}
+
+func TestCloseReleasesInFlightCall(t *testing.T) {
+	fake := &fakeServer{hangTools: true, hangDone: make(chan struct{})}
+	addr := startFakeTCP(t, fake)
+	host, portStr, _ := net.SplitHostPort(addr)
+	var port int
+	fmt.Sscan(portStr, &port)
+	c, err := ConnectTCP(context.Background(), host, port, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, callErr := c.CallTool(context.Background(), "echo", map[string]any{})
+		done <- callErr
+	}()
+	// Closing while a call waits must return promptly with an error, never
+	// spin on a closed channel (the P5 Must Fix).
+	time.Sleep(20 * time.Millisecond)
+	_ = c.Close()
+	close(fake.hangDone)
+	select {
+	case callErr := <-done:
+		if !errors.Is(callErr, ErrUnavailable) {
+			t.Fatalf("in-flight call = %v, want ErrUnavailable", callErr)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("in-flight call did not return after Close")
 	}
 }

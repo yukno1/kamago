@@ -46,6 +46,7 @@ type App struct {
 	sessions        *session.Manager
 	permission      *permission.Manager
 	mcpManager      *mcp.Manager
+	subTasks        *subagent.BackgroundTaskRegistry
 	runCtx          context.Context
 	runCancel       context.CancelFunc
 	runWG           sync.WaitGroup
@@ -136,7 +137,9 @@ func New(cfg *config.Config, version string, opts ...Option) (*App, error) {
 	skillLoader := skills.New(dataDir, "")
 	profileLoader := agents.New(dataDir, "")
 	subTasks := subagent.NewRegistry()
+	a.subTasks = subTasks
 	a.mcpManager = mcp.NewManager()
+	a.mcpManager.SetLogger(log)
 	childRunner := &agent.SubagentRunner{
 		ProviderFactory: func() (llm.Provider, error) { return a.providerFactory() },
 		Config:          cfg, Trace: a.trace, Logger: log,
@@ -192,6 +195,11 @@ func (a *App) Run(ctx context.Context) error {
 func (a *App) Stop() error {
 	if a.runCancel != nil {
 		a.runCancel()
+	}
+	// Cancel background subagents before draining: they are intentionally
+	// detached from the request ctx and only stop via this registry.
+	if a.subTasks != nil {
+		a.subTasks.CancelAll()
 	}
 	// Stop the listener before waiting on runWG: agentRunHandler calls
 	// runWG.Add(1) from a request goroutine, so accepting requests while

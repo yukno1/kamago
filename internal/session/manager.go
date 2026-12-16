@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"unicode"
 
 	"kama/internal/agent"
 	"kama/internal/builtin"
@@ -168,12 +169,16 @@ func (m *Manager) SendMessage(ctx context.Context, sid, content, runID string) (
 	var systemOverride string
 	var whitelist []string
 	if strings.HasPrefix(content, "/") && m.deps.SkillResolver != nil {
-		parts := strings.Fields(content[1:])
-		if len(parts) > 0 {
-			skillName := parts[0]
+		// Python uses content[1:].split(None, 1): skill name is the first
+		// whitespace-delimited token and arguments is everything after that
+		// first whitespace run, with surrounding whitespace stripped.
+		rest := strings.TrimSpace(content[1:])
+		if idx := strings.IndexFunc(rest, unicode.IsSpace); idx >= 0 || rest != "" {
+			skillName := rest
 			arguments := ""
-			if len(parts) > 1 {
-				arguments = strings.TrimSpace(strings.TrimPrefix(content[1:], skillName))
+			if idx >= 0 {
+				skillName = rest[:idx]
+				arguments = strings.TrimSpace(rest[idx:])
 			}
 			if skill := m.deps.SkillResolver.Resolve(skillName); skill != nil {
 				goal = skill.Render(arguments)

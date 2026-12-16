@@ -304,3 +304,31 @@ func TestNoRehydrationAfterRestart(t *testing.T) {
 		t.Fatalf("restart lookup error = %v", err)
 	}
 }
+
+func TestSkillSlashLeadingWhitespaceArguments(t *testing.T) {
+	runner := &fakeRunner{}
+	store, err := NewStore(filepath.Join(t.TempDir(), "sessions"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolver := &fakeSkillResolver{skill: &ResolvedSkill{Template: "do $ARGUMENTS carefully"}}
+	m := NewManager(Deps{
+		Store: store, Runner: runner, Bus: eventbus.New(nil),
+		TaskStoreFactory: func(dir string) (builtin.TaskStore, error) { return task.NewManager(dir) },
+		SkillResolver:    resolver,
+	})
+	sess, err := m.Create(ModeChat, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Python: content[1:].split(None,1) strips the leading whitespace run.
+	if _, err := m.SendMessage(context.Background(), sess.ID, "/  review fix bug", "run-ws"); err != nil {
+		t.Fatal(err)
+	}
+	if resolver.name != "review" {
+		t.Fatalf("skill name = %q, want review", resolver.name)
+	}
+	if runner.requests[0].Goal != "do fix bug carefully" {
+		t.Fatalf("goal = %q, want 'do fix bug carefully'", runner.requests[0].Goal)
+	}
+}

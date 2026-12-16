@@ -68,7 +68,7 @@ func (t *Tool) Invoke(ctx context.Context, params any) (res tools.Result, _ erro
 	if args == nil {
 		args = map[string]any{}
 	}
-	content, err := t.client.CallTool(t.def.Name, args)
+	content, err := t.client.CallTool(ctx, t.def.Name, args)
 	if err == nil {
 		return tools.Result{Content: content}, nil
 	}
