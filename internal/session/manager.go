@@ -22,6 +22,23 @@ type Runner interface {
 	Run(ctx context.Context, in agent.RunInput) (agent.RunOutcome, error)
 }
 
+// ResolvedSkill is the consumer-side shape of a resolved slash-command skill.
+// app adapts skills.Loader to this so session stays independent of the loader.
+type ResolvedSkill struct {
+	Template     string
+	AllowedTools []string
+}
+
+// Render replaces $ARGUMENTS with the user-supplied arguments (loader.py:131-133).
+func (s *ResolvedSkill) Render(arguments string) string {
+	return strings.ReplaceAll(s.Template, "$ARGUMENTS", arguments)
+}
+
+// SkillResolver is the narrow seam for server-side "/" skill resolution.
+type SkillResolver interface {
+	Resolve(name string) *ResolvedSkill
+}
+
 // Deps carries injected collaborators so session stays independent of app.
 type Deps struct {
 	Store            *Store
@@ -30,6 +47,7 @@ type Deps struct {
 	ProviderFactory  func() (llm.Provider, error)
 	CancelSession    func(sessionID string)
 	TaskStoreFactory func(dir string) (builtin.TaskStore, error)
+	SkillResolver    SkillResolver
 }
 
 // Manager mirrors core/session/manager.py. Sessions are indexed in memory
@@ -98,8 +116,8 @@ func (m *Manager) Create(mode, title string) (*Session, error) {
 	return sess, nil
 }
 
-// SendMessage mirrors manager.py:75-147. Skill resolution is intentionally
-// deferred to P5: a leading "/" is archived verbatim and used as the goal.
+// SendMessage mirrors manager.py:75-147. A leading "/" is archived verbatim
+// and additionally resolved into a skill goal/override/whitelist in P5.
 func (m *Manager) SendMessage(ctx context.Context, sid, content, runID string) (string, error) {
 	sess, err := m.get(sid)
 	if err != nil {
@@ -144,13 +162,42 @@ func (m *Manager) SendMessage(ctx context.Context, sid, content, runID string) (
 		return "", err
 	}
 
+	// Skill resolution happens server-side, after the raw "/cmd" is archived
+	// (manager.py:100-119). An unknown slash command is not an error.
+	goal := content
+	var systemOverride string
+	var whitelist []string
+	if strings.HasPrefix(content, "/") && m.deps.SkillResolver != nil {
+		parts := strings.Fields(content[1:])
+		if len(parts) > 0 {
+			skillName := parts[0]
+			arguments := ""
+			if len(parts) > 1 {
+				arguments = strings.TrimSpace(strings.TrimPrefix(content[1:], skillName))
+			}
+			if skill := m.deps.SkillResolver.Resolve(skillName); skill != nil {
+				goal = skill.Render(arguments)
+				systemOverride = skill.Template // source uses the unrendered template
+				if len(skill.AllowedTools) > 0 {
+					whitelist = skill.AllowedTools
+				}
+				m.deps.Bus.Publish(ctx, protocol.SkillInvokedEvent{
+					Type: "skill.invoked", SkillName: skillName, Arguments: arguments,
+					Run: runID, Ts: protocol.NowISO(),
+				})
+			}
+		}
+	}
+
 	history, err := m.deps.Store.ReadMessages(sid)
 	if err != nil {
 		return "", err
 	}
 	outcome, err := m.deps.Runner.Run(ctx, agent.RunInput{
 		RunID:            runID,
-		Goal:             content,
+		Goal:             goal,
+		SystemOverride:   systemOverride,
+		Whitelist:        whitelist,
 		SessionID:        sid,
 		SessionDir:       m.deps.Store.SessionDir(sid),
 		RunDir:           filepath.Join(m.deps.Store.RunsDir(sid), runID),

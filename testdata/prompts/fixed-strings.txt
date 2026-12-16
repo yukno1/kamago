@@ -47,3 +47,23 @@ core/tools/builtin/write_file.py:63 => wrote {len} bytes to {path}
 
 # Tool result truncation marker (compact/budget.py)
 core/compact/budget.py => \n[... {omitted} chars omitted. Full output in run events.]
+
+# MCP handshake (mcp/client.py:74-79)
+core/mcp/client.py:74 => 2024-11-05
+core/mcp/client.py:77 => kama-claude
+core/mcp/client.py:78 => 0.1
+core/mcp/client.py:152 => mcp: server '{name}' connected, {n} tool(s) discovered
+
+# MCP tool wrapper (mcp/tool.py:18-19,31,37,43)
+core/mcp/tool.py:18 => {server}__{tool}
+core/mcp/tool.py:19 => MCP tool from {server}
+core/mcp/tool.py:31 => mcp server '{server}' unavailable: {exc}
+core/mcp/tool.py:37 => mcp tool '{name}' error: {exc}
+core/mcp/tool.py:43 => mcp tool '{name}' unexpected error: {exc}
+
+# MCP client errors (mcp/client.py:188,193,204-205,209,211)
+core/mcp/client.py:188 => stdio writer unavailable
+core/mcp/client.py:193 => tcp writer unavailable
+core/mcp/client.py:204 => MCP server read timeout
+core/mcp/client.py:209 => MCP response too large (>{size}MB): {exc}
+core/mcp/client.py:211 => MCP server closed connection

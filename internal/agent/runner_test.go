@@ -16,6 +16,7 @@ import (
 	"kama/internal/llm"
 	"kama/internal/protocol"
 	"kama/internal/task"
+	"kama/internal/tools"
 )
 
 type runnerFakeProvider struct {
@@ -211,6 +212,60 @@ func TestRunCompactionWithLongHistoryDoesNotPanic(t *testing.T) {
 		t.Fatalf("new messages = %+v, want empty after compaction", outcome.NewMessages)
 	}
 }
+
+func TestP5ToolsRegisteredInOrderAndWhitelisted(t *testing.T) {
+	provider := &runnerFakeProvider{}
+	r, _ := newTestRunner(t, provider)
+	r.SubagentRunner = &SubagentRunner{ProviderFactory: func() (llm.Provider, error) { return provider, nil }, Config: config.Default()}
+
+	// A minimal MCP-like tool supplied through the injected seam.
+	fakeMCP := &stubTool{name: "srv__echo"}
+	r.MCPTools = func() []tools.Tool { return []tools.Tool{fakeMCP} }
+
+	in := testRunInput("goal", "run-p5")
+	in.NoteSink = &stubNoteSink{}
+	reg := r.buildRegistry(in, filepath.Join(t.TempDir(), ".tasks"))
+	var names []string
+	for _, schema := range reg.ToolSchemas() {
+		names = append(names, schema.Name)
+	}
+	want := []string{
+		"read_file", "bash", "write_file", "list_dir",
+		"task_create", "task_update", "task_list", "task_get", "note_save",
+		"spawn_agent", "agent_result", "srv__echo",
+	}
+	if len(names) != len(want) {
+		t.Fatalf("tool names = %v want %v", names, want)
+	}
+	for i := range want {
+		if names[i] != want[i] {
+			t.Fatalf("tool names = %v want %v", names, want)
+		}
+	}
+
+	// Whitelist restricts P5 tools too.
+	in.Whitelist = []string{"spawn_agent", "srv__echo"}
+	reg = r.buildRegistry(in, filepath.Join(t.TempDir(), ".tasks"))
+	names = nil
+	for _, schema := range reg.ToolSchemas() {
+		names = append(names, schema.Name)
+	}
+	if len(names) != 2 || names[0] != "spawn_agent" || names[1] != "srv__echo" {
+		t.Fatalf("whitelisted names = %v", names)
+	}
+}
+
+type stubTool struct{ name string }
+
+func (s *stubTool) Name() string                                      { return s.name }
+func (s *stubTool) Description() string                               { return "stub" }
+func (s *stubTool) InputSchema() json.RawMessage                      { return json.RawMessage(`{}`) }
+func (s *stubTool) DecodeParams(json.RawMessage) (any, error)         { return map[string]any{}, nil }
+func (s *stubTool) Invoke(context.Context, any) (tools.Result, error) { return tools.Result{}, nil }
+
+type stubNoteSink struct{}
+
+func (s *stubNoteSink) AppendNote(string) error { return nil }
 
 func TestRunCancellationPropagatesAfterFinishedEvent(t *testing.T) {
 	provider := &runnerFakeProvider{}

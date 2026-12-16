@@ -16,6 +16,7 @@ import (
 	"kama/internal/eventbus"
 	"kama/internal/llm"
 	"kama/internal/protocol"
+	"kama/internal/subagent"
 	"kama/internal/tools"
 	"kama/internal/trace"
 )
@@ -59,6 +60,14 @@ type Runner struct {
 	Compactor        Compactor
 	CompactorFactory func(sessionID, sessionDir string) Compactor
 	Logger           *slog.Logger
+
+	// P5 seams. All are leaf-typed interfaces injected by app; nil means the
+	// corresponding capability is disabled (keeps P0-P4 callers compiling).
+	SubagentRunner   subagent.Runner
+	SubagentTasks    *subagent.BackgroundTaskRegistry
+	ProfileLoader    subagent.ProfileLoader
+	TaskStoreFactory func(dir string) (builtin.TaskStore, error)
+	MCPTools         func() []tools.Tool
 }
 
 // NewRunID returns the UTC "YYYYMMDD-HHMMSS-<6 hex>" form from core/runs.py.
@@ -214,8 +223,8 @@ func (r *Runner) execute(ctx context.Context, runID, runDir string, in RunInput,
 	return loop.Run(ctx, ec)
 }
 
-// buildRegistry follows runner.py:95-136 exactly. spawn_agent/agent_result
-// and MCP tools are P5 scope and are intentionally absent in P4.
+// buildRegistry follows runner.py:95-136: base tools, task tools, note_save,
+// then spawn_agent/agent_result and MCP tools (P5).
 func (r *Runner) buildRegistry(in RunInput, tasksDir string) *tools.Registry {
 	allowed := map[string]bool{}
 	if len(in.Whitelist) > 0 {
@@ -257,6 +266,33 @@ func (r *Runner) buildRegistry(in RunInput, tasksDir string) *tools.Registry {
 		note := builtin.NewNoteSaveTool(in.NoteSink)
 		if ok(note.Name()) {
 			registry.Register(note)
+		}
+	}
+
+	// P5: sub-agent tools are available only when the composition root wires
+	// a child runner. MCP tools are appended last (runner.py:136).
+	if r.SubagentRunner != nil {
+		opts := subagent.SpawnOptions{
+			Runner: r.SubagentRunner, ParentBus: r.Bus, ParentRunID: in.RunID,
+			Checker: r.Checker, MaxSteps: r.Config.Agent.MaxSteps,
+			Tasks: r.SubagentTasks, RunsDir: r.RunsDir, SessionID: in.SessionID,
+			Profiles: r.ProfileLoader, TaskStore: r.TaskStoreFactory,
+			InvokeOptions: tools.InvokeOptions{Checker: r.Checker, SessionID: in.SessionID},
+		}
+		if ok("spawn_agent") {
+			spawnOpts := opts
+			spawnOpts.Depth = 0
+			registry.Register(subagent.NewSpawnAgentTool(spawnOpts))
+		}
+		if ok("agent_result") {
+			registry.Register(subagent.NewAgentResultTool(r.SubagentTasks))
+		}
+	}
+	if r.MCPTools != nil {
+		for _, tool := range r.MCPTools() {
+			if ok(tool.Name()) {
+				registry.Register(tool)
+			}
 		}
 	}
 	return registry

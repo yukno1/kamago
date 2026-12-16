@@ -98,9 +98,28 @@ func (m *Manager) load(id int) (*Task, error) {
 	if err != nil {
 		return nil, fmt.Errorf("task %d not found", id)
 	}
+	// Task.from_dict (model.py:33-42) requires `id` and `subject` via data[...];
+	// a file missing either is skipped by list_all (manager.py:97-101).
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return nil, err
+	}
+	if _, ok := fields["id"]; !ok {
+		return nil, fmt.Errorf("task %d: missing id", id)
+	}
+	if _, ok := fields["subject"]; !ok {
+		return nil, fmt.Errorf("task %d: missing subject", id)
+	}
 	var t Task
 	if err := json.Unmarshal(raw, &t); err != nil {
 		return nil, err
+	}
+	// from_dict defaults: status="pending" and blocked_by=[] when absent.
+	if t.Status == "" {
+		t.Status = "pending"
+	}
+	if t.BlockedBy == nil {
+		t.BlockedBy = []int{}
 	}
 	return &t, nil
 }

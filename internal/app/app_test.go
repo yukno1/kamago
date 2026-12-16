@@ -131,6 +131,46 @@ func TestSubscribeFiltersUnmatchedTopic(t *testing.T) {
 	}
 }
 
+// TestSkillSlashCommandEndToEnd drives the real RPC path: session.send_message
+// with a leading "/skill" must emit skill.invoked over the event subscription
+// and run with the skill's rendered goal and tool whitelist.
+func TestSkillSlashCommandEndToEnd(t *testing.T) {
+	a, client, events := startAppTestServer(t)
+	a.providerFactory = func() (llm.Provider, error) { return &appFakeProvider{}, nil }
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	params, _ := json.Marshal(protocol.SubscribeParams{Topics: []string{"skill.*"}, Scope: "global"})
+	if _, err := client.SendCommand(ctx, protocol.MethodSubscribe, params); err != nil {
+		t.Fatalf("subscribe: %v", err)
+	}
+
+	params, _ = json.Marshal(protocol.SessionCreateParams{Mode: "chat", Title: ""})
+	raw, err := client.SendCommand(ctx, protocol.MethodSessionCreate, params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var created protocol.SessionCreateResult
+	if err := json.Unmarshal(raw, &created); err != nil {
+		t.Fatal(err)
+	}
+
+	params, _ = json.Marshal(protocol.SessionSendParams{SessionID: created.SessionID, Content: "/review the diff"})
+	if _, err := client.SendCommand(ctx, protocol.MethodSessionSend, params); err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case ev := <-events:
+		m := ev.AsMap()
+		if ev.EventType() != "skill.invoked" || m["skill_name"] != "review" || m["arguments"] != "the diff" {
+			t.Fatalf("skill event = %#v (%v)", ev, m)
+		}
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for skill.invoked")
+	}
+}
+
 type appFakeProvider struct{}
 
 func (p *appFakeProvider) Chat(_ context.Context, _ llm.ChatRequest) (*llm.Response, error) {

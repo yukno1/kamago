@@ -1,4 +1,4 @@
-// Package app assembles the P1 daemon: config+logging → trace → Bus →
+// Package app assembles the daemon: config+logging → trace → Bus →
 // broadcaster → server with core.ping and event.subscribe → signal wait →
 // shutdown. Assembly order mirrors core/app.py:209-292.
 package app
@@ -16,14 +16,18 @@ import (
 	"time"
 
 	"kama/internal/agent"
+	"kama/internal/agents"
 	"kama/internal/builtin"
 	"kama/internal/compact"
 	"kama/internal/config"
 	"kama/internal/eventbus"
 	"kama/internal/llm"
+	"kama/internal/mcp"
 	"kama/internal/permission"
 	"kama/internal/protocol"
 	"kama/internal/session"
+	"kama/internal/skills"
+	"kama/internal/subagent"
 	"kama/internal/task"
 	"kama/internal/trace"
 	"kama/internal/transport"
@@ -41,6 +45,7 @@ type App struct {
 
 	sessions        *session.Manager
 	permission      *permission.Manager
+	mcpManager      *mcp.Manager
 	runCtx          context.Context
 	runCancel       context.CancelFunc
 	runWG           sync.WaitGroup
@@ -125,6 +130,17 @@ func New(cfg *config.Config, version string, opts ...Option) (*App, error) {
 		return nil, err
 	}
 	taskFactory := func(dir string) (builtin.TaskStore, error) { return task.NewManager(dir) }
+
+	// P5 wiring. Loaders read from the daemon's cwd and the injected dataDir as
+	// home, keeping tests hermetic and matching the source's three-tier search.
+	skillLoader := skills.New(dataDir, "")
+	profileLoader := agents.New(dataDir, "")
+	subTasks := subagent.NewRegistry()
+	a.mcpManager = mcp.NewManager()
+	childRunner := &agent.SubagentRunner{
+		ProviderFactory: func() (llm.Provider, error) { return a.providerFactory() },
+		Config:          cfg, Trace: a.trace, Logger: log,
+	}
 	runner := &agent.Runner{
 		Config: cfg, Bus: a.bus,
 		ProviderFactory: func() (llm.Provider, error) { return a.providerFactory() },
@@ -132,12 +148,16 @@ func New(cfg *config.Config, version string, opts ...Option) (*App, error) {
 		CompactorFactory: func(sid, dir string) agent.Compactor {
 			return &compact.Compactor{Bus: a.bus, SessionDir: dir, SessionID: sid, Logger: log}
 		},
+		SubagentRunner: childRunner, SubagentTasks: subTasks,
+		ProfileLoader: profileLoader, TaskStoreFactory: taskFactory,
+		MCPTools: a.mcpManager.Tools,
 	}
 	a.sessions = session.NewManager(session.Deps{
 		Store: store, Runner: runner, Bus: a.bus,
 		ProviderFactory:  func() (llm.Provider, error) { return a.providerFactory() },
 		CancelSession:    a.permission.CancelSession,
 		TaskStoreFactory: taskFactory,
+		SkillResolver:    &skillResolverAdapter{loader: skillLoader},
 	})
 
 	a.server.Register(protocol.MethodAgentRun, a.agentRunHandler)
@@ -154,7 +174,10 @@ func New(cfg *config.Config, version string, opts ...Option) (*App, error) {
 
 // Run starts the server and blocks until a termination signal or context cancel.
 func (a *App) Run(ctx context.Context) error {
+	// MCP servers start BEFORE the listener (plan §5.1 step 6).
+	a.mcpManager.StartAll(ctx, a.cfg.MCP.Servers, a.log)
 	if err := a.server.Start(); err != nil {
+		a.mcpManager.StopAll()
 		return err
 	}
 	a.log.Info("core listening", slog.String("source", "kama.app"),
@@ -177,8 +200,21 @@ func (a *App) Stop() error {
 	// handlers first, after which no new Add can occur.
 	err := a.server.Stop()
 	a.runWG.Wait()
+	a.mcpManager.StopAll()
 	a.trace.Stop()
 	return err
+}
+
+// skillResolverAdapter maps the skills loader to the consumer-side interface
+// declared by session, keeping the session package independent of the loader.
+type skillResolverAdapter struct{ loader *skills.Loader }
+
+func (a *skillResolverAdapter) Resolve(name string) *session.ResolvedSkill {
+	s := a.loader.Resolve(name)
+	if s == nil {
+		return nil
+	}
+	return &session.ResolvedSkill{Template: s.Template, AllowedTools: s.AllowedTools}
 }
 
 func (a *App) pingHandler(ctx context.Context, params json.RawMessage) (json.RawMessage, error) {
@@ -186,7 +222,7 @@ func (a *App) pingHandler(ctx context.Context, params json.RawMessage) (json.Raw
 	if err != nil {
 		return nil, err
 	}
-	_ = cmd.(protocol.PingParams) // handler is permissive; client is unused in P1
+	_ = cmd.(protocol.PingParams) // handler is permissive; client field is informational
 	result := protocol.PongResult{
 		ServerVersion: a.version,
 		UptimeMS:      time.Since(a.started).Milliseconds(),

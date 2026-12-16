@@ -64,6 +64,81 @@ func handlerCode(t *testing.T, err error) int {
 	return he.Code
 }
 
+type fakeSkillResolver struct {
+	skill *ResolvedSkill
+	name  string
+}
+
+func (f *fakeSkillResolver) Resolve(name string) *ResolvedSkill {
+	f.name = name
+	return f.skill
+}
+
+func TestSkillSlashCommandResolution(t *testing.T) {
+	runner := &fakeRunner{}
+	store, err := NewStore(filepath.Join(t.TempDir(), "sessions"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bus := eventbus.New(nil)
+	resolver := &fakeSkillResolver{skill: &ResolvedSkill{
+		Template:     "do $ARGUMENTS carefully",
+		AllowedTools: []string{"read_file"},
+	}}
+	m := NewManager(Deps{
+		Store: store, Runner: runner, Bus: bus,
+		TaskStoreFactory: func(dir string) (builtin.TaskStore, error) { return task.NewManager(dir) },
+		SkillResolver:    resolver,
+	})
+	var invoked []protocol.SkillInvokedEvent
+	bus.Subscribe(func(ev protocol.Event) {
+		if e, ok := ev.(protocol.SkillInvokedEvent); ok {
+			invoked = append(invoked, e)
+		}
+	})
+	sess, err := m.Create(ModeChat, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.SendMessage(context.Background(), sess.ID, "/review the diff", "run-1"); err != nil {
+		t.Fatal(err)
+	}
+	if resolver.name != "review" {
+		t.Fatalf("resolved skill name = %q", resolver.name)
+	}
+	if len(invoked) != 1 || invoked[0].SkillName != "review" || invoked[0].Arguments != "the diff" || invoked[0].Run != "run-1" {
+		t.Fatalf("skill.invoked events = %+v", invoked)
+	}
+	in := runner.requests[0]
+	if in.Goal != "do the diff carefully" || in.SystemOverride != "do $ARGUMENTS carefully" {
+		t.Fatalf("run input goal/override = %q / %q", in.Goal, in.SystemOverride)
+	}
+	if len(in.Whitelist) != 1 || in.Whitelist[0] != "read_file" {
+		t.Fatalf("whitelist = %v", in.Whitelist)
+	}
+	// The raw "/cmd" is archived verbatim in history (manager.py:82).
+	msgs, err := store.ReadMessages(sess.ID)
+	if err != nil || len(msgs) == 0 {
+		t.Fatalf("history = %v err=%v", msgs, err)
+	}
+	if got := string(msgs[0].Content); !strings.Contains(got, "/review the diff") {
+		t.Fatalf("archived message = %s", got)
+	}
+
+	// Unknown slash command: no event, goal stays verbatim.
+	resolver.skill = nil
+	runner.requests = nil
+	if _, err := m.SendMessage(context.Background(), sess.ID, "/unknown foo", "run-2"); err != nil {
+		t.Fatal(err)
+	}
+	if len(invoked) != 1 || len(runner.requests) != 1 {
+		t.Fatalf("unknown slash produced extra events/runs: %d %d", len(invoked), len(runner.requests))
+	}
+	if runner.requests[0].Goal != "/unknown foo" {
+		t.Fatalf("unknown slash goal = %q", runner.requests[0].Goal)
+	}
+}
+
 func TestCreateAndHistory(t *testing.T) {
 	runner := &fakeRunner{}
 	m, store, bus := newTestManager(t, runner, nil)

@@ -76,6 +76,62 @@ func TestManagerRejectsInvalidInput(t *testing.T) {
 	}
 }
 
+func TestManagerBadFilesSkippedAndDependencyTimestampRefreshed(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "tasks")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Bad JSON and a missing-field file must be tolerated by list (manager.py:95-102).
+	files := map[string]string{
+		"task_1.json": `{"id":1,"subject":"first","description":"","status":"pending","blocked_by":[],"created_at":"old","updated_at":"old"}`,
+		"task_2.json": `{"id":2,"subject":"second","description":"","status":"pending","blocked_by":[1],"created_at":"old","updated_at":"old"}`,
+		"task_3.json": `{broken json`,
+		"task_4.json": `{"id":4}`,
+	}
+	for name, body := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m, err := NewManager(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed, err := m.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(listed, "#1: first") || !strings.Contains(listed, "#2: second (blocked by: [1])") {
+		t.Fatalf("list did not skip bad files: %q", listed)
+	}
+	if strings.Contains(listed, "#3:") || strings.Contains(listed, "#4:") {
+		t.Fatalf("bad files leaked into list: %q", listed)
+	}
+
+	// Completing #1 must clear it from #2's blocked_by AND refresh #2's updated_at,
+	// while leaving the two malformed files untouched (manager.py:104-115).
+	if _, err := m.Update("1", "completed", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "task_2.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var dep Task
+	if err := json.Unmarshal(raw, &dep); err != nil {
+		t.Fatal(err)
+	}
+	if len(dep.BlockedBy) != 0 {
+		t.Fatalf("dependency not cleared: %+v", dep)
+	}
+	if dep.UpdatedAt == "old" {
+		t.Fatal("dependency updated_at was not refreshed")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "task_3.json")); err != nil {
+		t.Fatalf("bad file must remain untouched: %v", err)
+	}
+}
+
 func TestManagerScansExistingIDs(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "tasks")
 	if err := os.MkdirAll(dir, 0o755); err != nil {

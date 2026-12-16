@@ -1,6 +1,6 @@
 # KamaClaude Python → Go 迁移计划
 
-> 状态：实施中（P0/P1 已完成并提交 `bebdad9`，P2 LLM 层已完成并提交 `12e1e22`，P3 工具+权限+主循环实施中；git 已初始化、分支 `main`）· 初稿日期：2026-12-10 · 最近更新：2026-12-15
+> 状态：实施中（P0/P1 `bebdad9`、P2 `12e1e22`、P3 `da14dba`+`7c1c5d8`、P4 `007a365`+`02d621c`、P5（MCP+技能+Agent+子Agent+任务）已完成；git 已初始化、分支 `main`）· 初稿日期：2026-12-10 · 最近更新：2026-12-16
 > 源项目：`../KamaClaude`（Python，只读参照）· 目标项目：本仓库 `kamago`（Go，全新代码）
 > 源基线指纹：`src/` 下 85 个 `.py` 文件共 7228 行；测试函数 268 个（unit 257 + integration 11；目录内全部 `.py` 为 unit 38 + integration 6，含 `__init__.py`，真实测试模块为 37 + 5）；版本号 `0.0.1`（`../KamaClaude/src/kama_claude/__init__.py:1`）。源项目不是 git 仓库，基线以文件内容为准，已于 2026-12-11 复测一致。
 
@@ -593,7 +593,7 @@ Python 测试文件 → Go 测试文件映射（按主题，文件名以 P0 复�
 | **P2 LLM 层** | 第 5.5 节：types、Anthropic 流式/缓存/重试、假 SSE 服务器、TracingProvider、trace writer | llm_provider 9 + tracing 4 + trace 5 场景移植完成；重试/不重试分类表由假服务器实测锁住 | 5–7 |
 | **P3 工具+权限+主循环** | 第 5.3、5.4、5.6、5.7 节（loop/context）：注册表、invocation 管线、9 工具、PermissionManager、Loop；fake Provider 驱动 run e2e | builtin 11 + invocation 6 + retry 7 + permission 31 + loop 11 + context 10 场景移植完成；bash 三次重试、超时不重试有用例 | 8–10 |
 | **P4 Runner+会话+压缩+追踪装配** | 第 5.7 节 Runner、第 5.8 节会话/压缩、第 5.11 节：store/manager、compactor、agent.run 与 session.* 全方法接通 | runner 11 + compact 12 + session 相关集成（s4 场景）通过；C3 通过 | 6–8 |
-| **P5 MCP+技能+Agent 配置** | 第 5.9、5.10 节：MCP 客户端/管理器/工具包装、skills 加载器、agents 加载器、子 Agent 工具与后台注册表、任务管理器接通 | mcp 假服务器 stdio 用例、skill_loader 用例、spawn 前台/后台/深度拒绝用例通过 | 6–8 |
+| **P5 MCP+技能+Agent 配置** | 第 5.9、5.10 节：MCP 客户端/管理器/工具包装、skills 加载器、agents 加载器、子 Agent 工具与后台注册表、任务管理器接通 | 2026-12-16 已完成：`internal/mcp`（假 TCP+stdio 服务器握手/帧同步/坏行跳过/错误映射/管理器失败跳过）、`internal/skills`+`internal/agents`（embed builtin 资产、三级查找、frontmatter/TOML 怪癖）、`internal/subagent`（前台/后台/深度拒绝/agent_result 全分支/事件桥接）、task 语义补齐（缺字段文件跳过+依赖时间戳刷新），接入 Runner 注册顺序与 app 装配（MCP StartAll 早于监听、StopAll 收尾）；会话斜杠技能命令端到端产生 `skill.invoked`；`make verify` 全绿 | 6–8 |
 | **P6 CLI** | 第 8.1 节全部命令与打印器 | stdout_printer 用例 + 五命令手工冒烟脚本通过；C8 通过 | 3–4 |
 | **P7 TUI** | 第 8.2 节全量状态机、`--replay`、斜杠菜单、权限选择器、重连 | tui 12 测试移植通过 + 人工验收矩阵（第 8.2 节逐条勾对） | 8–12 |
 | **P8 互通与加固** | 第 10 节 C1–C8 全矩阵；进程/平台边角（Windows 信号、bash 进程树超时 kill、64MiB 行、慢客户端）；竞态与泄漏（pending 权限图、后台子任务、MCP stderr goroutine）走查 | 矩阵全过；`go test -race` 绿；二进制体积/启动时间基线记录 | 4–6 |
@@ -681,8 +681,8 @@ Python 测试文件 → Go 测试文件映射（按主题，文件名以 P0 复�
 - [ ] `llm.token` 仅首次尝试发送；cache_control 只打在最后一个工具上；`context_pct` 只用 input 字段（5.5）。
 - [ ] bash 失败最多真执行 3 次；超时不重试；外层 120s 与 bash 内层 `timeout` 上限同为 120s 时的竞争结果（5.4 + 5.3）。
 - [ ] outside-cwd 命中时即使会话级 always_allow 也不免审；`auto_allow` 不发 `permission.granted`，`auto_deny` 不发 `permission.denied`（5.6 与 invocation 的发布条件需联动测试）。
-- [ ] 技能原始 `/cmd` 文本进 thread；未知斜杠命令不报错；`/compact` 是 TUI 本地伪命令而非服务端技能（5.8、8.2）。
-- [ ] 子 Agent 的工具事件桥接回父总线，子 `llm.token` 在 TUI 不抑制、子 `step.started/usage` 抑制；profile.model 不生效；MCP 工具不下放给子（5.10、8.2）。
+- [x] 技能原始 `/cmd` 文本进 thread；未知斜杠命令不报错；`/compact` 是 TUI 本地伪命令而非服务端技能（5.8、8.2）。
+- [x] 子 Agent 的工具事件桥接回父总线，子 `llm.token` 在 TUI 不抑制、子 `step.started/usage` 抑制；profile.model 不生效；MCP 工具不下放给子（5.10、8.2）。P5 Go 侧已实现桥接/profile.model 不生效/MCP 不下放；TUI 抑制规则属 P7 验收。
 - [ ] Compactor 丢弃 thinking、摘要失败不动历史、成功产出 `summary_<ts>.md` 与合成二元组（5.8）。
 - [ ] `mcp.servers` 多文件 append；`KAMA_CONFIG` 独占模式；`.env` 先于一切加载（6.2）。
 - [ ] `events.jsonl` 每条刷盘；cwd `runs/` 与 `~/.kama/sessions/*/runs/` 双定位回放（4.6、5.11）。
