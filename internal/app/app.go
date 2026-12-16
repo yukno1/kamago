@@ -10,12 +10,20 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
+	"kama/internal/agent"
+	"kama/internal/builtin"
+	"kama/internal/compact"
 	"kama/internal/config"
 	"kama/internal/eventbus"
+	"kama/internal/llm"
+	"kama/internal/permission"
 	"kama/internal/protocol"
+	"kama/internal/session"
+	"kama/internal/task"
 	"kama/internal/trace"
 	"kama/internal/transport"
 )
@@ -29,6 +37,13 @@ type App struct {
 	server  *transport.SocketServer
 	started time.Time
 	version string
+
+	sessions        *session.Manager
+	permission      *permission.Manager
+	runCtx          context.Context
+	runCancel       context.CancelFunc
+	runWG           sync.WaitGroup
+	providerFactory func() (llm.Provider, error)
 }
 
 // New builds the daemon graph without starting the listener.
@@ -74,6 +89,43 @@ func New(cfg *config.Config, version string) (*App, error) {
 	a.server = transport.NewServer(cfg.Host, cfg.Port, a.bcast, a.trace)
 	a.server.Register(protocol.MethodPing, a.pingHandler)
 	a.server.Register(protocol.MethodSubscribe, a.subscribeHandler)
+
+	// P4 wiring. The provider is a lazy factory: New() must stay usable
+	// without ANTHROPIC_API_KEY (existing app tests rely on that).
+	a.runCtx, a.runCancel = context.WithCancel(context.Background())
+	a.permission = permission.NewManager(nil, expandHome("~/.kama/policy.toml"),
+		time.Duration(cfg.Permission.TimeoutS*float64(time.Second)))
+	a.providerFactory = func() (llm.Provider, error) {
+		return llm.NewAnthropicProvider(cfg.LLM.DefaultModel, nil, "", nil)
+	}
+	store, err := session.NewStore(expandHome("~/.kama/sessions"))
+	if err != nil {
+		return nil, err
+	}
+	taskFactory := func(dir string) (builtin.TaskStore, error) { return task.NewManager(dir) }
+	runner := &agent.Runner{
+		Config: cfg, Bus: a.bus,
+		ProviderFactory: func() (llm.Provider, error) { return a.providerFactory() },
+		RunsDir:         "runs", Trace: a.trace, Checker: a.permission,
+		CompactorFactory: func(sid, dir string) agent.Compactor {
+			return &compact.Compactor{Bus: a.bus, SessionDir: dir, SessionID: sid, Logger: log}
+		},
+	}
+	a.sessions = session.NewManager(session.Deps{
+		Store: store, Runner: runner, Bus: a.bus,
+		ProviderFactory:  func() (llm.Provider, error) { return a.providerFactory() },
+		CancelSession:    a.permission.CancelSession,
+		TaskStoreFactory: taskFactory,
+	})
+
+	a.server.Register(protocol.MethodAgentRun, a.agentRunHandler)
+	a.server.Register(protocol.MethodSessionCreate, a.sessionCreateHandler)
+	a.server.Register(protocol.MethodSessionSend, a.sessionSendHandler)
+	a.server.Register(protocol.MethodSessionHistory, a.sessionHistoryHandler)
+	a.server.Register(protocol.MethodSessionClose, a.sessionCloseHandler)
+	a.server.Register(protocol.MethodSessionCompact, a.sessionCompactHandler)
+	a.server.Register(protocol.MethodPermRespond, a.permissionRespondHandler)
+
 	a.log.Info("daemon assembled", slog.String("source", "kama.app"), slog.String("addr", addr))
 	return a, nil
 }
@@ -93,6 +145,10 @@ func (a *App) Run(ctx context.Context) error {
 }
 
 func (a *App) Stop() error {
+	if a.runCancel != nil {
+		a.runCancel()
+	}
+	a.runWG.Wait()
 	err := a.server.Stop()
 	a.trace.Stop()
 	return err

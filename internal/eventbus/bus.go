@@ -4,6 +4,7 @@ package eventbus
 import (
 	"context"
 	"log/slog"
+	"sync"
 
 	"kama/internal/protocol"
 )
@@ -22,6 +23,7 @@ type Unsubscribe func()
 // Bus publishes events to all subscribers in registration order. A panic in
 // one subscriber is recovered and logged so later subscribers still run (D6).
 type Bus struct {
+	mu     sync.RWMutex
 	subs   []subscription
 	nextID int
 	logger *slog.Logger
@@ -34,10 +36,14 @@ func New(logger *slog.Logger) *Bus {
 
 // Subscribe appends fn to the subscriber list and returns an unsubscribe func.
 func (b *Bus) Subscribe(fn Subscriber) Unsubscribe {
+	b.mu.Lock()
 	b.nextID++
 	id := b.nextID
 	b.subs = append(b.subs, subscription{id: id, fn: fn})
+	b.mu.Unlock()
 	return func() {
+		b.mu.Lock()
+		defer b.mu.Unlock()
 		for i, s := range b.subs {
 			if s.id == id {
 				b.subs = append(b.subs[:i], b.subs[i+1:]...)
@@ -56,7 +62,12 @@ func (b *Bus) Publish(_ context.Context, ev protocol.Event) {
 	if b == nil {
 		return
 	}
-	for _, s := range b.subs {
+	// Snapshot under the lock: a subscriber may subscribe/unsubscribe while we
+	// deliver, and concurrent agent runs publish from their own goroutines.
+	b.mu.RLock()
+	subs := append([]subscription(nil), b.subs...)
+	b.mu.RUnlock()
+	for _, s := range subs {
 		b.deliver(s, ev)
 	}
 }

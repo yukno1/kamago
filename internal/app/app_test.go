@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"net"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"kama/internal/config"
+	"kama/internal/llm"
 	"kama/internal/protocol"
 	"kama/internal/transport"
 )
@@ -124,5 +126,88 @@ func TestSubscribeFiltersUnmatchedTopic(t *testing.T) {
 	case ev := <-events:
 		t.Fatalf("unmatched topic was pushed: %#v", ev)
 	case <-time.After(300 * time.Millisecond):
+	}
+}
+
+type appFakeProvider struct{}
+
+func (p *appFakeProvider) Chat(_ context.Context, _ llm.ChatRequest) (*llm.Response, error) {
+	return &llm.Response{StopReason: "end_turn", Text: "final answer"}, nil
+}
+
+// TestSessionRPCRoundTrip drives the full P4 handler set through a real
+// SocketClient: create -> send_message -> get_history -> compact -> close,
+// plus permission.respond's ok=true contract.
+func TestSessionRPCRoundTrip(t *testing.T) {
+	a, client, _ := startAppTestServer(t)
+	a.providerFactory = func() (llm.Provider, error) { return &appFakeProvider{}, nil }
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	params, _ := json.Marshal(protocol.SessionCreateParams{Mode: "chat", Title: "e2e"})
+	raw, err := client.SendCommand(ctx, protocol.MethodSessionCreate, params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var created protocol.SessionCreateResult
+	if err := json.Unmarshal(raw, &created); err != nil {
+		t.Fatal(err)
+	}
+	if created.Status != "active" || !strings.HasPrefix(created.SessionID, "sess-") {
+		t.Fatalf("create result = %+v", created)
+	}
+
+	params, _ = json.Marshal(protocol.SessionSendParams{SessionID: created.SessionID, Content: "hello"})
+	raw, err = client.SendCommand(ctx, protocol.MethodSessionSend, params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sent protocol.SessionSendResult
+	if err := json.Unmarshal(raw, &sent); err != nil {
+		t.Fatal(err)
+	}
+	if sent.RunID == "" {
+		t.Fatal("send_message returned no run_id")
+	}
+
+	params, _ = json.Marshal(protocol.SessionHistoryParams{SessionID: created.SessionID})
+	raw, err = client.SendCommand(ctx, protocol.MethodSessionHistory, params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var history protocol.SessionHistoryResult
+	if err := json.Unmarshal(raw, &history); err != nil {
+		t.Fatal(err)
+	}
+	if len(history.Messages) != 2 || history.Messages[0]["role"] != "user" {
+		t.Fatalf("history = %+v", history.Messages)
+	}
+
+	params, _ = json.Marshal(protocol.SessionCompactParams{SessionID: created.SessionID, Focus: ""})
+	if _, err := client.SendCommand(ctx, protocol.MethodSessionCompact, params); err != nil {
+		t.Fatalf("compact: %v", err)
+	}
+
+	params, _ = json.Marshal(protocol.SessionCloseParams{SessionID: created.SessionID})
+	raw, err = client.SendCommand(ctx, protocol.MethodSessionClose, params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var closed protocol.SessionCloseResult
+	if err := json.Unmarshal(raw, &closed); err != nil {
+		t.Fatal(err)
+	}
+	if closed.Status != "closed" {
+		t.Fatalf("close result = %+v", closed)
+	}
+
+	params, _ = json.Marshal(protocol.PermRespondParams{ToolUseID: "unknown", Decision: "allow_once"})
+	raw, err = client.SendCommand(ctx, protocol.MethodPermRespond, params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var responded protocol.PermRespondResult
+	if err := json.Unmarshal(raw, &responded); err != nil || !responded.OK {
+		t.Fatalf("permission.respond = %+v err=%v", responded, err)
 	}
 }
