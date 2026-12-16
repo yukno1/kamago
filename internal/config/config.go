@@ -86,6 +86,13 @@ func expandHome(p, home string) string {
 	return p
 }
 
+// ExpandHome expands a leading "~" with the current user's home directory.
+// It is exported for the CLI so path expansion stays identical to the loader.
+func ExpandHome(p string) string {
+	home, _ := os.UserHomeDir()
+	return expandHome(p, home)
+}
+
 // environMap snapshots process env into a plain map for deterministic tests.
 func environMap() map[string]string {
 	out := map[string]string{}

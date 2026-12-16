@@ -2,6 +2,7 @@
 /kama
 /kama-core
 /kama-tui
+/bin/
 *.exe
 *.test
 

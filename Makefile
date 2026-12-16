@@ -3,7 +3,8 @@
 GO ?= go
 
 build:
-	$(GO) build ./cmd/...
+	mkdir -p bin
+	$(GO) build -o bin/ ./cmd/...
 
 test:
 	$(GO) test ./...

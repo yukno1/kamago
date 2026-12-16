@@ -1,10 +1,14 @@
 package main
 
-import "fmt"
+import (
+	"os"
+
+	"kama/internal/cli"
+)
 
 // Version matches src/kama_claude/__init__.py:1 (decision D10).
 const Version = "0.0.1"
 
 func main() {
-	fmt.Println("kama", Version)
+	os.Exit(cli.Main(os.Args[1:], Version))
 }
