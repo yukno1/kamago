@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"kama/internal/compact"
 	"kama/internal/llm"
@@ -70,6 +71,30 @@ func TestC3FixtureIsReadableByGoStore(t *testing.T) {
 	}
 	if len(lastContent) != 1 || lastContent[0]["type"] != "tool_result" {
 		t.Fatalf("unexpected trailing content: %s", msgs[2].Content)
+	}
+	// The fixture carries an >8000-rune tool_result in Python on-disk format;
+	// the C3 gate must prove Go truncates it with the same marker as budget.py.
+	truncText, _ := lastContent[0]["content"].(string)
+	wantMarker := compact.TruncationMarker(8010 - compact.ToolResultKeep)
+	if !strings.Contains(truncText, wantMarker) {
+		t.Fatalf("C3 truncation marker missing: suffix=%q", truncText[len(truncText)-60:])
+	}
+	if utf8.RuneCountInString(truncText) > compact.ToolResultLimit {
+		t.Fatalf("C3 tool_result not truncated: %d runes", utf8.RuneCountInString(truncText))
+	}
+	// Python compaction backup files are not message rows and must be ignored.
+	entries, err := os.ReadDir(filepath.Join(root, sid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundBak := false
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), ".jsonl.bak") {
+			foundBak = true
+		}
+	}
+	if !foundBak {
+		t.Fatal("C3 fixture backup file not copied; truncation-on-real-data gate weakened")
 	}
 	if notes := store.ReadNotes(sid); !strings.Contains(notes, "remember me") {
 		t.Fatalf("notes = %q", notes)

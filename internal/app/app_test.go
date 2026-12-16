@@ -44,7 +44,9 @@ func startAppTestServer(t *testing.T) (*App, *transport.SocketClient, <-chan pro
 	cfg.Logging.File = ""     // stderr only; never touch ~/.kama/logs
 	cfg.Trace.Enabled = false // trace writer goes to os.DevNull
 
-	a, err := New(cfg, "test-version")
+	// Redirect ~/.kama (sessions + policy) into a temp dir: tests must never
+	// read or write the user's real daemon data directory.
+	a, err := New(cfg, "test-version", WithDataDir(t.TempDir()))
 	if err != nil {
 		t.Fatal(err)
 	}

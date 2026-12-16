@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"sync"
 	"syscall"
 	"time"
@@ -46,8 +47,29 @@ type App struct {
 	providerFactory func() (llm.Provider, error)
 }
 
+// Option customizes App construction. DataDir overrides the default
+// ~/.kama root for sessions and policy; production leaves it empty.
+type Option func(*appOptions)
+
+type appOptions struct{ dataDir string }
+
+// WithDataDir redirects session storage and the policy file. Tests use it to
+// stay hermetic instead of writing into the user's real ~/.kama directory.
+func WithDataDir(dir string) Option {
+	return func(o *appOptions) { o.dataDir = dir }
+}
+
 // New builds the daemon graph without starting the listener.
-func New(cfg *config.Config, version string) (*App, error) {
+func New(cfg *config.Config, version string, opts ...Option) (*App, error) {
+	o := &appOptions{}
+	for _, apply := range opts {
+		apply(o)
+	}
+	dataDir := o.dataDir
+	if dataDir == "" {
+		dataDir = expandHome("~/.kama")
+	}
+
 	log, logCloser, err := config.NewLogger(cfg)
 	if err != nil {
 		return nil, err
@@ -93,12 +115,12 @@ func New(cfg *config.Config, version string) (*App, error) {
 	// P4 wiring. The provider is a lazy factory: New() must stay usable
 	// without ANTHROPIC_API_KEY (existing app tests rely on that).
 	a.runCtx, a.runCancel = context.WithCancel(context.Background())
-	a.permission = permission.NewManager(nil, expandHome("~/.kama/policy.toml"),
+	a.permission = permission.NewManager(nil, filepath.Join(dataDir, "policy.toml"),
 		time.Duration(cfg.Permission.TimeoutS*float64(time.Second)))
 	a.providerFactory = func() (llm.Provider, error) {
 		return llm.NewAnthropicProvider(cfg.LLM.DefaultModel, nil, "", nil)
 	}
-	store, err := session.NewStore(expandHome("~/.kama/sessions"))
+	store, err := session.NewStore(filepath.Join(dataDir, "sessions"))
 	if err != nil {
 		return nil, err
 	}
@@ -106,7 +128,7 @@ func New(cfg *config.Config, version string) (*App, error) {
 	runner := &agent.Runner{
 		Config: cfg, Bus: a.bus,
 		ProviderFactory: func() (llm.Provider, error) { return a.providerFactory() },
-		RunsDir:         "runs", Trace: a.trace, Checker: a.permission,
+		RunsDir:         "runs", Trace: a.trace, Checker: a.permission, Logger: log,
 		CompactorFactory: func(sid, dir string) agent.Compactor {
 			return &compact.Compactor{Bus: a.bus, SessionDir: dir, SessionID: sid, Logger: log}
 		},
@@ -148,8 +170,13 @@ func (a *App) Stop() error {
 	if a.runCancel != nil {
 		a.runCancel()
 	}
-	a.runWG.Wait()
+	// Stop the listener before waiting on runWG: agentRunHandler calls
+	// runWG.Add(1) from a request goroutine, so accepting requests while
+	// Wait() is in flight would race Add against Wait (possible negative-
+	// counter panic or an escaped run). server.Stop drains in-flight
+	// handlers first, after which no new Add can occur.
 	err := a.server.Stop()
+	a.runWG.Wait()
 	a.trace.Stop()
 	return err
 }

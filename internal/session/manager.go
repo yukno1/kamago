@@ -161,10 +161,13 @@ func (m *Manager) SendMessage(ctx context.Context, sid, content, runID string) (
 		NoteSink:         &noteSink{store: m.deps.Store, sid: sid, runID: runID},
 		TaskStoreFactory: m.deps.TaskStoreFactory,
 	})
-	if err != nil {
-		return "", err
+	// Source persists whatever the run produced before re-raising cancellation
+	// (runner.py:252-256). Append first so messages generated before a cancel
+	// are not lost, then propagate the run error if any.
+	if appendErr := m.deps.Store.AppendMessages(sid, outcome.NewMessages, runID); appendErr != nil {
+		return "", appendErr
 	}
-	if err := m.deps.Store.AppendMessages(sid, outcome.NewMessages, runID); err != nil {
+	if err != nil {
 		return "", err
 	}
 

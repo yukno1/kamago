@@ -176,10 +176,18 @@ func TestCompactErrorCodesAndSuccess(t *testing.T) {
 		t.Fatalf("no-provider error = %v", err)
 	}
 
-	// Replace provider with one that always fails -> -32021.
+	// A factory error is the same "no provider" condition -> -32020.
 	m.deps.ProviderFactory = func() (llm.Provider, error) { return nil, errors.New("no key") }
 	if _, err := m.Compact(context.Background(), sess.ID, ""); handlerCode(t, err) != protocol.CompactNoProvider {
 		t.Fatalf("provider factory error = %v", err)
+	}
+
+	// A provider whose Chat fails makes CompactMessages return nil -> -32021.
+	m.deps.ProviderFactory = func() (llm.Provider, error) {
+		return &compactFakeProvider{err: errors.New("boom")}, nil
+	}
+	if _, err := m.Compact(context.Background(), sess.ID, ""); handlerCode(t, err) != protocol.CompactFailed {
+		t.Fatalf("provider chat failure = %v", err)
 	}
 
 	provider := &compactFakeProvider{text: "summary"}
@@ -200,9 +208,15 @@ func TestCompactErrorCodesAndSuccess(t *testing.T) {
 	}
 }
 
-type compactFakeProvider struct{ text string }
+type compactFakeProvider struct {
+	text string
+	err  error
+}
 
 func (p *compactFakeProvider) Chat(_ context.Context, _ llm.ChatRequest) (*llm.Response, error) {
+	if p.err != nil {
+		return nil, p.err
+	}
 	return &llm.Response{Text: p.text, Usage: llm.UsageStats{OutputTokens: 4}}, nil
 }
 

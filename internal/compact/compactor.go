@@ -109,7 +109,14 @@ var _ agent.Compactor = (*Compactor)(nil)
 func (c *Compactor) Compact(ctx context.Context, ec *agent.ExecutionContext, provider llm.Provider) error {
 	result, err := CompactMessages(ctx, ec.Messages, provider, "")
 	if err != nil || result == nil {
-		return nil // source: failed/empty summary leaves history unchanged
+		// Source logs before leaving history unchanged (compactor.py:137,142).
+		// Without this auto-compaction silently no-ops on an LLM failure.
+		if c.Logger != nil {
+			c.Logger.Warn("compactor: LLM call failed or empty summary, skipping compaction",
+				"source", "kama.compact.compactor",
+				"session_id", c.SessionID, "run_id", ec.RunID, "error", err)
+		}
+		return nil
 	}
 	ec.Messages = []llm.Message{
 		{Role: "user", Content: jsonStringRaw(result.SummaryText)},

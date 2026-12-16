@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"time"
@@ -57,6 +58,7 @@ type Runner struct {
 	Checker          tools.PermissionChecker
 	Compactor        Compactor
 	CompactorFactory func(sessionID, sessionDir string) Compactor
+	Logger           *slog.Logger
 }
 
 // NewRunID returns the UTC "YYYYMMDD-HHMMSS-<6 hex>" form from core/runs.py.
@@ -145,16 +147,38 @@ func (r *Runner) Run(ctx context.Context, in RunInput) (RunOutcome, error) {
 		Ts:     protocol.NowISO(),
 	})
 
+	// Python's context.messages[prefill_len:] yields [] when the slice was
+	// shrunk by compaction (compactor.go rewrites to a 2-message pair). Go
+	// would panic on an out-of-range start, so clamp like Python instead.
 	outcome := RunOutcome{
 		Status: ec.Status, Result: ec.Result, Reason: ec.Reason,
-		NewMessages: ec.Messages[len(history):],
+		NewMessages: messageSuffix(ec.Messages, len(history)),
 	}
 	if errors.Is(runErr, context.Canceled) {
 		return outcome, runErr
 	}
+	if runErr != nil {
+		// Source logs the exception before returning the failed outcome
+		// (runner.py:235-240); keep the same diagnostic on this critical path.
+		logger := r.Logger
+		if logger == nil {
+			logger = slog.Default()
+		}
+		logger.Error("agent run failed", "source", "kama.agent.runner",
+			"run_id", runID, "step", ec.Step, "error", runErr)
+	}
 	// A provider/loop failure is reflected in outcome.Status; it does not
 	// fail the RPC (source runner.py catches Exception and returns outcome).
 	return outcome, nil
+}
+
+// messageSuffix mirrors Python's msgs[n:] including the out-of-range case:
+// when n >= len it returns an empty slice rather than panicking.
+func messageSuffix(msgs []llm.Message, n int) []llm.Message {
+	if n >= len(msgs) {
+		return nil
+	}
+	return msgs[n:]
 }
 
 func (r *Runner) execute(ctx context.Context, runID, runDir string, in RunInput, ec *ExecutionContext) error {

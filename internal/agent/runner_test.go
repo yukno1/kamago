@@ -83,9 +83,6 @@ func TestRunRegistersToolsInSourceOrder(t *testing.T) {
 	if strings.Join(names, ",") != strings.Join(want, ",") {
 		t.Fatalf("tool order = %v", names)
 	}
-	if !regexp.MustCompile(`^\d{8}-\d{6}-[0-9a-f]{6}$`).MatchString("20261215-120000-abcdef") {
-		t.Fatal("bad run id fixture regex")
-	}
 	if !regexp.MustCompile(`^\d{8}-\d{6}-[0-9a-f]{6}$`).MatchString(NewRunID()) {
 		t.Fatalf("run id = %q", NewRunID())
 	}
@@ -153,6 +150,65 @@ func TestRunProviderFailureMarksFailedButDoesNotFailRPC(t *testing.T) {
 	}
 	if outcome.Status != "failed" || outcome.Reason != "llm_error" {
 		t.Fatalf("outcome = %+v", outcome)
+	}
+}
+
+// shrinkingCompactor mirrors compact.Compactor.Compact: it replaces the whole
+// history with the 2-message summary pair. This is what used to make the
+// NewMessages slice go out of range.
+type shrinkingCompactor struct{}
+
+func (shrinkingCompactor) Compact(_ context.Context, ec *ExecutionContext, _ llm.Provider) error {
+	ec.Messages = []llm.Message{
+		{Role: "user", Content: resultText("summary")},
+		{Role: "assistant", Content: resultText("continue")},
+	}
+	return nil
+}
+
+// TestMessageSuffixClampsOutOfRange pins Python's list[n:] semantics that the
+// panic fix relies on: an out-of-range start yields an empty slice.
+func TestMessageSuffixClampsOutOfRange(t *testing.T) {
+	msgs := []llm.Message{{Role: "user"}, {Role: "assistant"}}
+	if got := messageSuffix(msgs, 5); len(got) != 0 {
+		t.Fatalf("out-of-range suffix = %v, want empty", got)
+	}
+	if got := messageSuffix(msgs, 1); len(got) != 1 || got[0].Role != "assistant" {
+		t.Fatalf("in-range suffix = %v", got)
+	}
+}
+
+// TestRunCompactionWithLongHistoryDoesNotPanic is the fault-injection
+// regression for M1: a session with >2 history messages triggers auto-
+// compaction, which shrinks ec.Messages to 2; computing NewMessages by raw
+// slicing used to panic here.
+func TestRunCompactionWithLongHistoryDoesNotPanic(t *testing.T) {
+	provider := &runnerFakeProvider{responses: []*llm.Response{
+		{StopReason: "tool_use", Usage: llm.UsageStats{ContextPct: 0.9}},
+		{StopReason: "end_turn", Text: "done"},
+	}}
+	r, _ := newTestRunner(t, provider)
+	r.Config.Compaction.AutoThreshold = 0.5
+	r.Compactor = shrinkingCompactor{}
+
+	in := testRunInput("goal", "run-compact-panic")
+	in.History = []llm.Message{
+		{Role: "user", Content: resultText("h1")},
+		{Role: "assistant", Content: resultText("h2")},
+		{Role: "user", Content: resultText("h3")},
+		{Role: "assistant", Content: resultText("h4")},
+	}
+	outcome, err := r.Run(context.Background(), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if outcome.Status != "success" {
+		t.Fatalf("outcome = %+v", outcome)
+	}
+	// History (4) outlives the post-compaction list (3 after the final
+	// assistant turn), so Python would yield [] and Go must not panic.
+	if len(outcome.NewMessages) != 0 {
+		t.Fatalf("new messages = %+v, want empty after compaction", outcome.NewMessages)
 	}
 }
 
