@@ -17,6 +17,7 @@ import (
 // 10s reply timeout, and exact stdout/stderr wording.
 func cmdPing(cfg *config.Config, version string, out, errOut io.Writer) int {
 	addr := net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port))
+	start := time.Now()
 	conn, err := net.DialTimeout("tcp", addr, 10*time.Second)
 	if err != nil {
 		fmt.Fprintf(errOut, "error: core not running (%s:%d)\n", cfg.Host, cfg.Port)
@@ -24,7 +25,6 @@ func cmdPing(cfg *config.Config, version string, out, errOut io.Writer) int {
 	}
 	defer conn.Close()
 
-	start := time.Now()
 	params, _ := json.Marshal(protocol.PingParams{Client: "cli/" + version})
 	req := protocol.Request{
 		JSONRPC: "2.0",

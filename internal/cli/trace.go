@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -180,8 +181,9 @@ func strDefault(m map[string]any, key, def string) string {
 	return def
 }
 
-// pyStr renders JSON values like Python's str() for the small set of values
-// that appear in trace summaries. Maps are key-sorted for deterministic output.
+// pyStr renders JSON values like Python's str()/repr() for the small set of
+// values that appear in trace summaries. Nested strings are quoted with single
+// quotes, matching Python's repr() of strings inside containers.
 func pyStr(v any) string {
 	switch x := v.(type) {
 	case nil:
@@ -198,7 +200,7 @@ func pyStr(v any) string {
 	case []any:
 		parts := make([]string, 0, len(x))
 		for _, item := range x {
-			parts = append(parts, pyStr(item))
+			parts = append(parts, pyRepr(item))
 		}
 		return "[" + strings.Join(parts, ", ") + "]"
 	case map[string]any:
@@ -209,12 +211,90 @@ func pyStr(v any) string {
 		sort.Strings(keys)
 		parts := make([]string, 0, len(keys))
 		for _, k := range keys {
-			parts = append(parts, fmt.Sprintf("'%s': %s", k, pyStr(x[k])))
+			parts = append(parts, fmt.Sprintf("'%s': %s", k, pyRepr(x[k])))
 		}
 		return "{" + strings.Join(parts, ", ") + "}"
 	default:
 		return fmt.Sprint(v)
 	}
+}
+
+// pyRepr renders a JSON value nested in a container the way Python repr()
+// does: strings are single-quoted. Top-level scalars use pyStr (no quotes).
+func pyRepr(v any) string {
+	if s, ok := v.(string); ok {
+		return "'" + s + "'"
+	}
+	return pyStr(v)
+}
+
+// pyStrRaw renders raw JSON the way Python's str() does: object insertion
+// order is preserved (map[string]any loses it) and nested strings are quoted.
+// Only used for the small fallback summaries; the structured branches above
+// read fields directly and are unaffected.
+func pyStrRaw(raw json.RawMessage) string {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	tok, err := dec.Token()
+	if err != nil {
+		return ""
+	}
+	return pyRawValue(dec, tok)
+}
+
+func pyRawValue(dec *json.Decoder, tok json.Token) string {
+	switch t := tok.(type) {
+	case json.Delim:
+		switch t {
+		case '{':
+			parts := []string{}
+			for dec.More() {
+				kt, err := dec.Token()
+				if err != nil {
+					break
+				}
+				key, _ := kt.(string)
+				vt, err := dec.Token()
+				if err != nil {
+					break
+				}
+				parts = append(parts, fmt.Sprintf("'%s': %s", key, pyRawValue(dec, vt)))
+			}
+			_, _ = dec.Token() // closing '}'
+			return "{" + strings.Join(parts, ", ") + "}"
+		case '[':
+			parts := []string{}
+			for dec.More() {
+				vt, err := dec.Token()
+				if err != nil {
+					break
+				}
+				parts = append(parts, pyRawValue(dec, vt))
+			}
+			_, _ = dec.Token() // closing ']'
+			return "[" + strings.Join(parts, ", ") + "]"
+		}
+	case nil:
+		return "None"
+	case bool:
+		if t {
+			return "True"
+		}
+		return "False"
+	case string:
+		return "'" + t + "'"
+	case json.Number:
+		return string(t)
+	}
+	return fmt.Sprint(tok)
+}
+
+func rawField(data json.RawMessage, key string) json.RawMessage {
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(data, &m); err != nil {
+		return nil
+	}
+	return m[key]
 }
 
 func pyCount(data map[string]any, listKey, countKey, fallback string) string {
@@ -239,11 +319,11 @@ func summarizeTrace(rec trace.Record) string {
 		if id, exists := result["run_id"]; exists {
 			return "run_id=" + truncateRunID(pyStr(id))
 		}
-		value := data["result"]
-		if value == nil {
-			value = map[string]any{}
+		raw := rawField(rec.Data, "result")
+		if len(raw) == 0 {
+			return "{}"
 		}
-		return truncateRunes(pyStr(value), 60)
+		return truncateRunes(pyStrRaw(raw), 60)
 	case trace.KindError:
 		err := nestedMap(data["error"])
 		return fmt.Sprintf("code=%s  %s", pyStr(err["code"]), strDefault(err, "message", ""))
@@ -260,6 +340,6 @@ func summarizeTrace(rec trace.Record) string {
 			pyStr(data["stop_reason"]), pyStr(data["latency_ms"]),
 			strDefault(mapWithDefault(data["usage"], map[string]any{}), "output_tokens", "?"))
 	default:
-		return truncateRunes(pyStr(data), 60)
+		return truncateRunes(pyStrRaw(rec.Data), 60)
 	}
 }

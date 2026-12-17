@@ -27,6 +27,8 @@ func TestSummarizeTrace(t *testing.T) {
 		{"api_call", trace.KindAPICall, `{"message_count":3,"tool_count":8}`, `msgs=3  tools=8`},
 		{"api_response", trace.KindAPIResponse, `{"stop_reason":"end_turn","latency_ms":120,"usage":{"output_tokens":9}}`, `stop=end_turn  latency=120ms  out_tokens=9`},
 		{"fallback", "other", `{"a":1}`, `{'a': 1}`},
+		{"fallback strings and order", "other", `{"z":"hello","a":1,"m":null}`, `{'z': 'hello', 'a': 1, 'm': None}`},
+		{"response no run_id", trace.KindResponse, `{"result":{"z":"v","a":2}}`, `{'z': 'v', 'a': 2}`},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

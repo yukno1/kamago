@@ -110,7 +110,7 @@ func Main(args []string, version string) int {
 		default:
 			fmt.Fprintf(os.Stderr, "error: invalid core command: %s\n", rest[1])
 			fmt.Fprint(os.Stdout, coreUsageText)
-			return 1
+			return 2
 		}
 	case "trace":
 		tfs := flag.NewFlagSet("trace", flag.ContinueOnError)
@@ -142,6 +142,6 @@ func Main(args []string, version string) int {
 	default:
 		fmt.Fprintf(os.Stderr, "error: invalid command: %s\n", rest[0])
 		fmt.Fprint(os.Stdout, usageText)
-		return 1
+		return 2
 	}
 }

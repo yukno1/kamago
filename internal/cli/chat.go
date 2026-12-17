@@ -27,11 +27,20 @@ const decisionRetryHint = "  enter y (allow once), a (always allow), n (deny onc
 // ChatPrinter mirrors commands/chat.py:ChatPrinter. The pending permission id
 // is read by the stdin loop, so it is guarded by a mutex.
 type ChatPrinter struct {
-	out     io.Writer
-	errOut  io.Writer
+	out    io.Writer
+	errOut io.Writer
+	// outMu serializes writes to out between the stdin goroutine (the "> "
+	// prompt) and the event loop (printer output), so lines never interleave.
+	outMu   sync.Mutex
 	mu      sync.RWMutex
 	inline  bool
 	pending string
+}
+
+func (p *ChatPrinter) printPrompt() {
+	p.outMu.Lock()
+	defer p.outMu.Unlock()
+	fmt.Fprint(p.out, "> ")
 }
 
 func (p *ChatPrinter) ensureNewline() {
@@ -42,6 +51,8 @@ func (p *ChatPrinter) ensureNewline() {
 }
 
 func (p *ChatPrinter) Handle(ev protocol.Event) {
+	p.outMu.Lock()
+	defer p.outMu.Unlock()
 	switch e := concreteEvent(ev).(type) {
 	case protocol.LlmTokenEvent:
 		fmt.Fprint(p.out, e.Token)
@@ -137,7 +148,7 @@ func cmdChat(ctx context.Context, cfg *config.Config, in io.Reader, out, errOut 
 		defer close(readDone)
 		r := bufio.NewReader(in)
 		for {
-			fmt.Fprint(out, "> ")
+			printer.printPrompt()
 			line, err := r.ReadString('\n')
 			if err != nil {
 				return
